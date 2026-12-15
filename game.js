@@ -11,6 +11,9 @@ const TILE={stone:0,dirt:1,grass:2,grassSide:3,log:4,plank:5,endstone:6,obsidian
 const BLOCKS={0:{name:'Stone',tile:0,hard:2.1},1:{name:'Dirt',tile:1,hard:.65},2:{name:'Grass',tile:3,top:2,bottom:1,hard:.65},4:{name:'Oak log',tile:4,top:26,bottom:26,hard:2},5:{name:'Oak planks',tile:5,hard:1.5},6:{name:'End stone',tile:6,hard:3},7:{name:'Obsidian',tile:7,hard:8},8:{name:'Red wool',tile:8,hard:.55},9:{name:'Blue wool',tile:9,hard:.55},10:{name:'Green wool',tile:10,hard:.55},11:{name:'Yellow wool',tile:11,hard:.55},12:{name:'Red bed',tile:12,hard:.65},13:{name:'Blue bed',tile:13,hard:.65},14:{name:'Green bed',tile:14,hard:.65},15:{name:'Yellow bed',tile:15,hard:.65},16:{name:'Gold block',tile:16,hard:2},17:{name:'Iron block',tile:17,hard:2},18:{name:'Diamond block',tile:18,hard:3},19:{name:'Emerald block',tile:19,hard:3},20:{name:'Leaves',tile:20,hard:.3},22:{name:'Stone bricks',tile:22,hard:3},23:{name:'Quartz',tile:23,hard:2},24:{name:'TNT',tile:24,hard:.3},25:{name:'Glass',tile:25,hard:.3},28:{name:'Ender chest',tile:28,hard:999}};
 const ITEMS={grass:{name:'Grass',block:2},stone:{name:'Stone',block:0},planks:{name:'Oak planks',block:5},bricks:{name:'Stone bricks',block:22},leaves:{name:'Leaves',block:20},glass:{name:'Glass',block:25},gold:{name:'Gold block',block:16},pick:{name:'Iron pickaxe',tool:'pick'},fireball:{name:'Firework wand'},compass:{name:'Lobby compass'}};
 const SLOTS=Object.keys(ITEMS);
+const HOSTED=Boolean(window.VIBE_HOSTED);
+const online={session:null,connected:false,peers:new Map(),pending:[],nextAction:1,version:-1,busy:false,sharedEdits:{},teleport:null,lastError:0};
+let catalog={slots:[{number:1,id:'bedwars',name:'Bedwars Recreation',status:'ready',url:'https://bedwars-recreation-sky-lobby.hzhou8.chatgpt.site'}]};
 let seed=2379; function rng(){seed=(Math.imul(seed,1664525)+1013904223)|0;return(seed>>>0)/4294967296;}
 function textureAtlas(){let c=document.createElement('canvas');c.width=128;c.height=64;let p=c.getContext('2d');const base=['#8e9094','#84603d','#79ad45','#8b6842','#745436','#c09b60','#dacf93','#302440','#c84451','#427bd1','#59a449','#dac24d','#c73545','#356dd2','#4b9e41','#d4b33e','#e4b541','#d4dce2','#4dc9d3','#29b778','#4d853c','#b78059','#687684','#f1ede0','#d7523f','#b8e5ec','#b68a50','#54351f','#292944'];
 for(let t=0;t<29;t++){let ox=t%8*16,oy=Math.floor(t/8)*16;p.fillStyle=base[t];p.fillRect(ox,oy,16,16);for(let y=0;y<16;y++)for(let x=0;x<16;x++){let n=rng();p.fillStyle=n<.5?'rgba(0,0,0,'+(n*.26)+')':'rgba(255,255,255,'+((n-.5)*.3)+')';p.fillRect(ox+x,oy+y,1,1);}
@@ -62,63 +65,23 @@ const at=(x,y,z)=>world.get(key(Math.floor(x),Math.floor(y),Math.floor(z)));
 const STORAGE_KEY='vibegame.sky-lobby.v1';
 let mesh=gl.createBuffer(),meshCount=0,dirty=true,saveTimer;
 function put(x,y,z,id,protectedBlock=false){world.set(key(x,y,z),{x,y,z,id,protected:protectedBlock});dirty=true;}
-function island(cx,cz,r,top=0){
- for(let x=cx-r;x<=cx+r;x++)for(let z=cz-r;z<=cz+r;z++){
-  const d=Math.hypot((x-cx)/r,(z-cz)/r);
-  if(d>1)continue;
-  for(let y=top-Math.floor((1-d)*5)-2;y<=top;y++)put(x,y,z,y===top?2:y>=top-2?1:0,true);
- }
-}
-function box(x,y,z,sx,sy,sz,id,protect=false){for(let a=x;a<x+sx;a++)for(let b=y;b<y+sy;b++)for(let c=z;c<z+sz;c++)put(a,b,c,id,protect);}
-function tree(x,z){box(x,1,z,1,5,1,4);for(let y=4;y<=7;y++){let r=y===7?1:2;for(let a=-r;a<=r;a++)for(let b=-r;b<=r;b++)if(Math.abs(a)+Math.abs(b)<r*2+1&&!(a===0&&b===0&&y<6))put(x+a,y,z+b,20);}}
-function lamp(x,z){box(x,1,z,1,3,1,4);put(x,4,z,16);put(x,5,z,5);}
-function generate(){
- world.clear();island(0,0,19);island(30,0,10);island(-3,-32,8,4);
- // The familiar Bedwars stone paths, oak bridges, wool and ore palette.
- for(let x=-18;x<=18;x++)for(let z=-18;z<=18;z++)if(at(x,0,z)){
-  if(Math.abs(x)<=2||Math.abs(z)<=2||Math.abs(Math.hypot(x,z)-9)<1)put(x,0,z,22,true);
- }
- box(17,0,-2,5,1,5,5,true);
- box(22,0,-2,1,1,5,4,true);box(23,0,-2,2,1,5,5,true);
- for(let x=18;x<25;x++){put(x,1,-3,4);put(x,1,3,4);}
- for(let x=23;x<=37;x++)for(let z=-7;z<=7;z++)if(at(x,0,z))put(x,0,z,(x+z)%2===0?5:22,true);
- // Small editable starter builds on the builder's terrace.
- box(32,1,-4,3,1,3,0);box(33,2,-3,1,2,1,18);
- box(27,1,4,4,1,1,5);box(27,2,4,1,1,1,16);box(30,2,4,1,1,1,16);
- // Arrival arch. Its open center is a walkable gateway, not an unconnected game portal.
- for(const x of [-5,4]){box(x,1,-10,2,5,2,22);box(x-1,6,-10,4,1,2,23);}
- box(-5,7,-10,11,1,2,23);box(-3,8,-10,7,1,2,5);box(-1,9,-10,3,1,2,16);
- box(-6,3,-8,1,3,1,8);box(6,3,-8,1,3,1,9);
- // Central decorative fountain and benches.
- box(-2,1,-2,5,1,5,22);box(-1,2,-1,3,1,3,25);put(0,3,0,18);put(0,4,0,16);
- for(const x of [-8,7]){box(x,1,5,2,1,4,5);box(x+(x<0?0:1),2,5,1,1,4,4);}
- for(const [x,z] of [[-12,-5],[12,-5],[-12,10],[12,10],[-7,-14],[9,-14]])tree(x,z);
- for(const [x,z] of [[-4,12],[4,12],[-4,-5],[4,-5],[25,-5],[35,5]])lamp(x,z);
- // Jumpable stairs to the upper lookout; the compass is a quicker route.
- for(let n=0;n<4;n++)box(-5,n+1,-20-n*2,5,1,2,22,true);
- box(-5,4,-26,5,1,3,5,true);
- for(let x=-8;x<=2;x++)for(let z=-36;z<=-29;z++)if(at(x,4,z))put(x,4,z,23,true);
- box(-6,5,-34,7,1,1,5);lamp(-9,-32);
- for(const [x,z,id] of [[-8,2,8],[-9,3,11],[10,6,9],[10,7,11],[-14,-1,8],[14,2,9]]){put(x,1,z,id);}
- // Distant sky islands make a Bedwars-style horizon.
- for(const [x,z,r] of [[-40,-18,6],[36,-36,7],[-37,26,8],[36,30,6]])island(x,z,r,-3);
- base.clear();for(const [k,v] of world)base.set(k,{...v});
-}
+function generate(){world.clear();base.clear();for(const [k,b] of VibeWorld.createWorld()){world.set(k,b);base.set(k,{...b});}dirty=true;}
 function setEdit(x,y,z,id){
- if(![x,y,z].every(Number.isInteger)||Math.abs(x)>60||Math.abs(z)>60||y<1||y>32)return false;
- const k=key(x,y,z),old=world.get(k);if(old?.protected)return false;
+ if(![x,y,z].every(Number.isInteger)||Math.abs(x)>96||Math.abs(z)>96||y<1||y>32)return false;
+ const k=key(x,y,z),old=world.get(k);if(old?.protected||VibeWorld.reserved(x,y,z))return false;
+ if(online.session&&!online.connected){toast('Reconnecting — building will resume when connected.');return false;}
  if(!edits.has(k)&&edits.size>=4000){toast('Build limit reached. Mine a few of your blocks first.');return false;}
  if(id===null)world.delete(k);else if(BLOCKS[id])put(x,y,z,id);else return false;
  if((base.get(k)?.id??null)===id)edits.delete(k);else edits.set(k,id);
- dirty=true;clearTimeout(saveTimer);saveTimer=setTimeout(save,300);return true;
+ dirty=true;if(online.session)queueEdit(x,y,z,id);else{clearTimeout(saveTimer);saveTimer=setTimeout(save,300);}return true;
 }
-function save(){try{localStorage.setItem(STORAGE_KEY,JSON.stringify([...edits]));}catch{toast('Storage is full or unavailable. This session still works, but builds cannot save.');}}
+function save(){if(online.session)return;try{localStorage.setItem(STORAGE_KEY,JSON.stringify([...edits]));}catch{toast('Storage is full or unavailable. This session still works, but builds cannot save.');}}
 function load(){
  try{const data=JSON.parse(localStorage.getItem(STORAGE_KEY)||'[]');if(!Array.isArray(data))return;
   for(const entry of data.slice(0,4000)){
    if(!Array.isArray(entry)||entry.length!==2||typeof entry[0]!=='string')continue;
    const [k,id]=entry,p=k.split(',').map(Number);
-   if(p.length!==3||!p.every(Number.isInteger)||Math.abs(p[0])>60||Math.abs(p[2])>60||p[1]<1||p[1]>32||world.get(k)?.protected||(id!==null&&!BLOCKS[id]))continue;
+   if(p.length!==3||!p.every(Number.isInteger)||Math.abs(p[0])>96||Math.abs(p[2])>96||p[1]<1||p[1]>32||world.get(k)?.protected||(id!==null&&!BLOCKS[id]))continue;
    if(id===null)world.delete(k);else put(...p,id);edits.set(k,id);
   }
  }catch{/* Corrupt or blocked storage starts a clean, playable lobby. */}
@@ -134,7 +97,7 @@ function rebuild(){
 }
 
 // ----- Player physics, collisions and exact voxel ray casting -----
-const destinations={spawn:{x:.5,y:1.01,z:13.5,yaw:0,pitch:-.12},build:{x:28.5,y:1.01,z:.5,yaw:-Math.PI/2,pitch:-.15},lookout:{x:-2.5,y:5.01,z:-30.5,yaw:Math.PI,pitch:-.2}};
+const destinations=VibeWorld.destinations;
 const player={x:.5,y:1.01,z:13.5,vy:0};
 let yaw=0,pitch=-.12,grounded=false,selected=0,state='menu',started=false;
 let keys={},buttons={},target=null,mining=0,miningKey='',cooldown=0,swing=0,toastUntil=0,lastTime=0,clock=0,jumpBuffer=0,sensitivity=.0022;
@@ -191,6 +154,7 @@ function raycast(reach=6){
  return null;
 }
 function teleport(name){
+ if(online.session)online.teleport=name;
  const p=destinations[name];if(!p)return;
  // Find clear headroom in case a saved build covers a teleport destination.
  Object.assign(player,{x:p.x,y:p.y,z:p.z,vy:0});
@@ -219,7 +183,7 @@ function placeBlock(){
  const b=target.block,n=target.normal,x=b.x+n[0],y=b.y+n[1],z=b.z+n[2];
  if(!n.some(Boolean)||at(x,y,z)||overlapsPlayer(x,y,z)){toast('Leave a little room for yourself.');return;}
  if(setEdit(x,y,z,item.block)){cooldown=.19;animateHand();}
- else if(y<1)toast('Build above the island foundation.');else if(y>32||Math.abs(x)>60||Math.abs(z)>60)toast('You reached the edge of the building area.');
+ else if(y<1)toast('Build above the island foundation.');else if(y>32||Math.abs(x)>96||Math.abs(z)>96)toast('You reached the edge of the building area.');
 }
 function mineBlock(dt){
  target=raycast();if(!target){mining=0;miningKey='';if(swing<=0)animateHand();return;}
@@ -232,6 +196,7 @@ function mineBlock(dt){
 }
 function useItem(){
  if(state!=='playing'||cooldown>0)return;
+ const gate=nearbyGate();if(gate){openGameSlot(gate.number);return;}
  const id=SLOTS[selected];
  if(ITEMS[id].block!==undefined){placeBlock();return;}
  if(id==='pick'){animateHand();mineBlock(.21);cooldown=.2;return;}
@@ -243,11 +208,12 @@ function useItem(){
 function burst(x,y,z,n,id){for(let i=0;i<n;i++)particles.push({x,y,z,vx:(Math.random()-.5)*5,vy:Math.random()*5,vz:(Math.random()-.5)*5,life:.7+Math.random()*.5,id:i%3===0?16:id});}
 function clearInput(){keys={};buttons={};lastMouse=null;jumpBuffer=0;mining=0;miningKey='';}
 function releasePointer(){awaitingLock=false;if(document.pointerLockElement===canvas)document.exitPointerLock?.();}
-function pause(){if(state==='menu')return;state='menu';clearInput();releasePointer();$('menu').hidden=false;$('travel').hidden=true;$('inventory').hidden=true;document.body.classList.add('menu-open');$('play').textContent='Return to lobby';}
+function pause(){if(state==='menu')return;state='menu';clearInput();releasePointer();$('menu').hidden=false;$('travel').hidden=true;$('inventory').hidden=true;$('game-slot').hidden=true;$('online-join').hidden=true;document.body.classList.add('menu-open');$('play').textContent='Return to lobby';}
 function openModal(id){state=id;clearInput();releasePointer();$(id).hidden=false;}
 function play(){
- $('menu').hidden=true;$('travel').hidden=true;$('inventory').hidden=true;document.body.classList.remove('menu-open');state='playing';clearInput();
- if(!started){started=true;teleport('spawn');toast('Welcome! E places blocks. Hold Q to mine. 0 selects your compass.');}
+ if(HOSTED&&!online.session){openModal('online-join');return;}
+ $('menu').hidden=true;$('travel').hidden=true;$('inventory').hidden=true;$('game-slot').hidden=true;$('online-join').hidden=true;document.body.classList.remove('menu-open');state='playing';clearInput();
+ if(!started){started=true;if(!online.session)teleport('spawn');toast('Welcome! E places blocks. Hold Q to mine. 0 selects your compass.');}
  canvas.focus();capture();
 }
 function capture(){
@@ -266,11 +232,11 @@ $('play').onclick=play;$('help').onclick=pause;$('travel-close').onclick=play;$(
 for(const b of document.querySelectorAll('[data-travel]'))b.onclick=()=>{teleport(b.dataset.travel);play();toast('Welcome to '+b.firstChild.textContent.trim()+'.');};
 $('sensitivity').oninput=e=>{sensitivity=.0007+Number(e.target.value)*.00038;};
 $('reset').onclick=()=>{$('reset-confirm').hidden=false;};$('cancel-reset').onclick=()=>{$('reset-confirm').hidden=true;};
-$('confirm-reset').onclick=()=>{clearTimeout(saveTimer);edits.clear();generate();save();teleport('spawn');$('reset-confirm').hidden=true;toast('Your builds have been reset. Fresh island, fresh ideas.');};
+$('confirm-reset').onclick=()=>{if(online.session){toast('Shared builds stay saved. Create a new room for a fresh island.');$('reset-confirm').hidden=true;return;}clearTimeout(saveTimer);edits.clear();generate();save();teleport('spawn');$('reset-confirm').hidden=true;toast('Your builds have been reset. Fresh island, fresh ideas.');};
 const gameKeys=new Set(['KeyW','KeyA','KeyS','KeyD','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space','ShiftLeft','ShiftRight','ControlLeft','ControlRight','KeyE','KeyQ','KeyI','Tab','KeyJ','KeyL','KeyU','KeyO']);
 window.addEventListener('keydown',e=>{
- if(e.target instanceof HTMLInputElement)return;
- if(e.code==='Escape'){e.preventDefault();if(state==='playing')pause();else if(state==='travel'||state==='inventory')play();return;}
+ if(e.target instanceof HTMLInputElement){if(e.code==='Enter'&&state==='online-join'){e.preventDefault();joinRoom(false);}return;}
+ if(e.code==='Escape'){e.preventDefault();if(state==='playing')pause();else if(['travel','inventory','game-slot','online-join'].includes(state)){if(online.session||!HOSTED)play();else pause();}return;}
  if(state==='menu'){if(e.code==='Enter'){e.preventDefault();play();}return;}
  if((e.code==='KeyI'||e.code==='Tab')&&!e.repeat){e.preventDefault();state==='inventory'?play():state==='playing'?inventory():null;return;}
  if(state!=='playing')return;
@@ -305,6 +271,98 @@ window.addEventListener('blur',()=>{if(state==='playing')pause();else clearInput
 document.addEventListener('visibilitychange',()=>{if(document.hidden){if(state==='playing')pause();save();}});
 window.addEventListener('pagehide',save);
 
+// ----- Circular game hall and shared online rooms -----
+function gameFor(number){return catalog.slots.find(s=>s.number===number)||{number,name:'Future game',status:'future',description:'This space is reserved for a game we have not built yet.'};}
+function nearbyGate(){if(player.y>5)return null;return VibeWorld.slots.find(s=>Math.hypot(player.x-(s.x+.5),player.z-(s.z+.5))<3.8)||null;}
+function openGameSlot(number){
+ const game=gameFor(number);$('slot-title').textContent=game.name;$('slot-number').textContent=`GAME HALL · SLOT ${number} OF 12`;
+ $('slot-description').textContent=game.description||'A new adventure is coming to this slot.';
+ $('launch-game').hidden=game.status!=='ready';$('future-game').hidden=game.status==='ready';
+ if(game.status==='ready'){$('launch-game').href=game.url;$('launch-game').textContent='Play '+game.name;}
+ openModal('game-slot');
+}
+function queueEdit(x,y,z,id){online.pending.push({id:online.nextAction++,type:id===null?'mine':'place',x,y,z,...(id===null?{}:{block:id})});}
+function applySharedEdits(edits){
+ // A server snapshot is the authority. Keep only still-unacknowledged optimistic actions on top.
+ for(const k of [...world.keys()])if(!base.has(k))world.delete(k);
+ for(const [k,b]of base)world.set(k,{...b});
+ for(const [k,id]of Object.entries(edits)){const coords=k.split(',').map(Number);if(base.get(k)?.protected||VibeWorld.reserved(...coords))continue;if(id===null)world.delete(k);else{const [x,y,z]=k.split(',').map(Number);world.set(k,{x,y,z,id,protected:false});}}
+ for(const a of online.pending){const k=key(a.x,a.y,a.z);if(a.type==='mine')world.delete(k);else world.set(k,{x:a.x,y:a.y,z:a.z,id:a.block,protected:false});}
+ dirty=true;
+}
+function applySnapshot(data){
+ if(Number.isInteger(data.ack)){online.pending=online.pending.filter(a=>a.id>data.ack);online.nextAction=Math.max(online.nextAction,data.ack+1);}
+ if(data.edits){edits.clear();for(const [k,id]of Object.entries(data.edits))edits.set(k,id);online.sharedEdits=data.edits;online.version=data.version;applySharedEdits(data.edits);}
+ const ids=new Set();
+ for(const p of data.players||[]){if(p.id===online.session?.id)continue;ids.add(p.id);const old=online.peers.get(p.id);if(old)Object.assign(old,p);else online.peers.set(p.id,{...p,drawx:p.x,drawy:p.y,drawz:p.z});}
+ for(const id of online.peers.keys())if(!ids.has(id))online.peers.delete(id);
+ if(data.you&&(!started||data.corrected)&&Math.hypot(player.x-data.you.x,player.y-data.you.y,player.z-data.you.z)>2.5&&!online.teleport){Object.assign(player,{x:data.you.x,y:data.you.y,z:data.you.z,vy:0});}
+ if(data.messages?.length)toast(data.messages[0]);
+ $('room-code').textContent=online.session.room;$('player-count').textContent=`${(data.players||[]).length} / 16 players`;
+}
+async function post(path,body,token=online.session?.token){
+ const response=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:JSON.stringify(body),signal:AbortSignal.timeout(8000)});
+ let data;try{data=await response.json();}catch{throw Error('The game server is unavailable. Please try again.');}
+ if(!response.ok){const error=Error(data.error||'Could not reach this room.');error.status=response.status;throw error;}return data;
+}
+async function joinRoom(create){
+ if(online.busy)return;online.busy=true;$('join-status').textContent=create?'Creating your room…':'Joining the shared lobby…';
+ try{
+  const data=await post('join',{create,room:$('join-code').value,name:$('join-name').value},null);
+  online.session=data.session;online.connected=true;online.pending=[];online.nextAction=1;online.version=-1;edits.clear();
+  try{sessionStorage.setItem('vibegame.session',JSON.stringify(data.session));}catch{}
+  history.replaceState(null,'','?room='+data.session.room);$('online-join').hidden=true;$('room-panel').hidden=false;$('room-menu').hidden=false;
+  Object.assign(player,{...destinations.spawn,vy:0});applySnapshot(data);started=true;play();
+  $('reset').hidden=true;$('join-status').textContent='';toast('Room '+data.session.room+' is ready. Share its code or invite link!');
+ }catch(e){$('join-status').textContent=e.message;}finally{online.busy=false;}
+}
+async function syncRoom(){
+ if(!online.session||online.busy)return;online.busy=true;
+ const teleport=online.teleport,session=online.session;
+ try{
+  const data=await post('sync',{version:online.version,pose:{x:player.x,y:player.y,z:player.z,yaw,pitch,selected,sneak:!!(keys.ControlLeft||keys.ControlRight)},actions:online.pending.slice(0,8),...(teleport?{teleport}:{})},session.token);
+  if(online.session!==session)return;
+  if(online.teleport===teleport)online.teleport=null;online.connected=true;$('connection').textContent='ONLINE';applySnapshot(data);
+ }catch(e){if(online.session!==session)return;online.connected=false;$('connection').textContent='RECONNECTING';if(e.status===401){online.session=null;online.pending=[];online.peers.clear();try{sessionStorage.removeItem('vibegame.session');}catch{}pause();openModal('online-join');$('join-status').textContent=e.message;}}
+ finally{online.busy=false;}
+}
+function renderPeers(){
+ for(const p of online.peers.values()){
+  const x=p.drawx,y=p.drawy,z=p.drawz,a=p.yaw||0,tile=8+(p.id.charCodeAt(0)%4);
+  function part(t,dx,dy,dz,sx,sy,sz){const c=Math.cos(a),s=Math.sin(a);drawBox(t,x+c*dx+s*dz,y+dy,z-s*dx+c*dz,sx,sy,sz,a);}
+  part(tile,-.25,.65,-.15,.5,.66,.3);part(21,-.25,1.31,-.25,.5,.5,.5);
+  part(22,-.23,0,-.13,.2,.65,.26);part(22,.03,0,-.13,.2,.65,.26);
+  part(tile,-.43,.67,-.13,.18,.61,.26);part(tile,.25,.67,-.13,.18,.61,.26);
+  // Pixel eyes on the face that looks along the player's camera direction.
+  part(22,-.15,1.6,-.258,.07,.065,.02);part(22,.08,1.6,-.258,.07,.065,.02);
+ }
+}
+function renderWorldLabels(vp,e){
+ const layer=$('world-labels');const labels=[];
+ const project=(x,y,z)=>{const w=vp[3]*x+vp[7]*y+vp[11]*z+vp[15];if(w<=0)return null;const nx=(vp[0]*x+vp[4]*y+vp[8]*z+vp[12])/w,ny=(vp[1]*x+vp[5]*y+vp[9]*z+vp[13])/w;if(Math.abs(nx)>1.15||Math.abs(ny)>1.15)return null;return {x:(nx+1)*innerWidth/2,y:(1-ny)*innerHeight/2};};
+ for(const s of VibeWorld.slots){const distance=Math.hypot(e.x-s.x,e.z-s.z);if(distance>42)continue;const p=project(s.x+.5,6.4,s.z+.5);if(p)labels.push({key:'game-'+s.number,...p,text:`${s.number===1?'★ ':''}${gameFor(s.number).name}`,sub:gameFor(s.number).status==='ready'?'E TO PLAY':'SLOT '+s.number+' · COMING SOON',ready:gameFor(s.number).status==='ready'});}
+ for(const peer of online.peers.values()){const p=project(peer.drawx,peer.drawy+2.2,peer.drawz);if(p)labels.push({key:peer.id,...p,text:peer.name,sub:'',ready:false});}
+ const keep=new Set();for(const l of labels){keep.add(l.key);let node=layer.querySelector(`[data-key="${l.key}"]`);if(!node){node=document.createElement('div');node.dataset.key=l.key;node.append(document.createElement('b'),document.createElement('small'));layer.append(node);}node.className='world-label'+(l.ready?' ready':'');node.style.transform=`translate(${l.x}px,${l.y}px) translate(-50%,-100%)`;node.firstElementChild.textContent=l.text;node.lastElementChild.textContent=l.sub;}
+ for(const node of [...layer.children])if(!keep.has(node.dataset.key))node.remove();
+}
+async function refreshCatalog(){try{const r=await fetch(HOSTED?'/api/catalog':'game-catalog.json',{cache:'no-cache'});if(r.ok){const c=await r.json();if(c.schema===1&&Array.isArray(c.slots))catalog=c;}}catch{/* The bundled Bedwars doorway stays available. */}}
+function leaveRoom(){
+ if(online.session){fetch('/api/leave',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+online.session.token},body:'{}',keepalive:true}).catch(()=>{});}
+ online.session=null;online.connected=false;online.pending=[];online.peers.clear();online.teleport=null;try{sessionStorage.removeItem('vibegame.session');}catch{}
+ $('room-panel').hidden=true;$('room-menu').hidden=true;pause();$('reset').hidden=false;edits.clear();generate();started=false;$('play').textContent='Join online lobby';
+}
+function initOnline(){
+ $('slot-close').onclick=play;$('join-create').onclick=()=>joinRoom(true);$('join-existing').onclick=()=>joinRoom(false);$('join-cancel').onclick=pause;
+ $('hall-button').onclick=()=>{if(HOSTED&&!online.session){openModal('online-join');return;}if(!started){started=true;}teleport('hall');play();};
+ $('leave-room').onclick=leaveRoom;
+ $('copy-room').onclick=async()=>{const value=location.origin+location.pathname+'?room='+online.session.room;try{await navigator.clipboard.writeText(value);toast('Invite link copied. Room code: '+online.session.room);}catch{$('invite-url').value=value;$('invite-url').hidden=false;$('invite-url').focus();$('invite-url').select();toast('Copy the selected invite link, or share the room code.');}};
+ const code=new URLSearchParams(location.search).get('room');if(code)$('join-code').value=code.toUpperCase().slice(0,6);
+ if(HOSTED){$('play').textContent='Join online lobby';$('offline-note').textContent='Create a room and share its code. Everyone in that room explores and builds together.';
+  try{const saved=JSON.parse(sessionStorage.getItem('vibegame.session')||'null');if(saved?.token&&saved?.room){online.session=saved;$('room-panel').hidden=false;$('room-menu').hidden=false;$('reset').hidden=true;online.connected=false;syncRoom().then(()=>{if(online.connected){started=true;toast('Reconnected to room '+saved.room+'. Click Return to lobby to play.');$('play').textContent='Return to lobby';}});}}catch{}
+ }
+ refreshCatalog();setInterval(refreshCatalog,60000);setInterval(syncRoom,200);
+}
+
 // ----- Drawing -----
 const outline=gl.createBuffer();
 function drawOutline(b){
@@ -331,18 +389,19 @@ function render(){
  for(const [x,y,z] of [[-30,19,-35],[12,24,-50],[34,21,15],[-28,23,27]]){
   drawBox(23,x+Math.sin(clock*.015)*2,y,z,13,1.5,5);drawBox(23,x+3,y+1.5,z+1,6,1,3);
  }
+ renderPeers();renderWorldLabels(multiply(proj,view),e);
  for(const p of particles)drawBox(BLOCKS[p.id]?.tile??18,p.x,p.y,p.z,.13,.13,.13);
  if(state==='playing'&&target)drawOutline(target.block);
 }
 function update(dt){
- clock+=dt;cooldown=Math.max(0,cooldown-dt);swing=Math.max(0,swing-dt);if(swing===0)$('hand').classList.remove('swing');
+ clock+=dt;for(const p of online.peers.values()){const t=Math.min(1,dt*14);for(const axis of ['x','y','z'])p['draw'+axis]+=(p[axis]-p['draw'+axis])*t;}cooldown=Math.max(0,cooldown-dt);swing=Math.max(0,swing-dt);if(swing===0)$('hand').classList.remove('swing');
  if(state==='playing'){
   move(dt);target=raycast();
   if(keys.KeyQ||buttons[0])mineBlock(dt);else{mining=0;miningKey='';}
   if((keys.KeyE||buttons[2])&&ITEMS[SLOTS[selected]].block!==undefined&&cooldown===0)placeBlock();
-  const b=target?.block;$('target').textContent=b?`${BLOCKS[b.id].name}${b.protected?' · protected foundation':' · Q to mine'}`:'';
+  const b=target?.block,gate=nearbyGate();$('target').textContent=gate?`${gameFor(gate.number).name} · E to view`:b?`${BLOCKS[b.id].name}${b.protected?' · protected foundation':' · Q to mine'}`:'';
   $('mine-track').style.display=mining>0?'block':'none';$('mine-track').firstElementChild.style.width=`${clamp(mining/(SLOTS[selected]==='pick'?.2:.55)*100,0,100)}%`;
-  $('area').textContent=player.y>4&&player.z< -24?'Cloud lookout':player.x>22?'Builder’s terrace':'The arrival garden';
+  $('area').textContent=Math.hypot(player.x,player.z-48)<25?'Circular game hall':player.y>4&&player.z< -24?'Cloud lookout':player.x>22?'Builder’s terrace':'The arrival garden';
   $('coords').textContent=`X ${Math.floor(player.x)}  Y ${Math.floor(player.y)}  Z ${Math.floor(player.z)}`;
  }
  for(let i=particles.length-1;i>=0;i--){const p=particles[i];p.life-=dt;if(p.life<=0){particles.splice(i,1);continue;}p.vy-=dt*7;p.x+=p.vx*dt;p.y+=p.vy*dt;p.z+=p.vz*dt;}
@@ -355,7 +414,8 @@ function frame(now){
  render();requestAnimationFrame(frame);
 }
 canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();pause();$('error-message').textContent='Graphics were interrupted. Reload the page to continue; your saved builds will return.';$('error').hidden=false;});
-generate();load();renderHotbar();document.body.classList.add('menu-open');
+generate();if(!HOSTED)load();renderHotbar();document.body.classList.add('menu-open');
+initOnline();
 // TEST_HOOK
 requestAnimationFrame(frame);
 })();

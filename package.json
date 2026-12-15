@@ -1,13 +1,16 @@
 {
   "name": "vibegame-lobby",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "A standalone voxel sky lobby using Maggie's Bedwars Recreation style and controls.",
   "scripts": {
-    "test": "node tests/lobby.cjs",
-    "check": "node --check game.js"
+    "build": "node build.mjs",
+    "start": "node server/local.mjs",
+    "check": "node --check game.js && node --check world.js && node --check server/worker.js",
+    "test": "node build.mjs && node tests/server.mjs && node tests/lobby.cjs && node tests/online.cjs"
   },
   "devDependencies": {
     "playwright": "1.65.2"
-  }
+  },
+  "type": "module"
 }

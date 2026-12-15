@@ -11,8 +11,8 @@
 <body>
   <canvas id="game" tabindex="0" aria-label="VibeGame first person 3D lobby"></canvas>
   <div id="hud">
-    <header><div class="brand"><span class="brand-icon">V</span><div>VIBEGAME<small>SKYGARDEN LOBBY</small></div></div><button id="help" class="glass">Controls <kbd>Esc</kbd></button></header>
-    <div id="location"><span>YOU ARE HERE</span><strong id="area">The arrival garden</strong><small id="coords"></small></div>
+    <header><div class="brand"><span class="brand-icon">V</span><div>VIBEGAME<small>GAME HALL · SKY LOBBY</small></div></div><button id="help" class="glass">Controls <kbd>Esc</kbd></button></header>
+    <div id="world-labels"></div><div id="room-panel" hidden><b id="connection">ONLINE</b><strong>ROOM <span id="room-code"></span></strong><small id="player-count"></small><button id="copy-room">Copy invite link</button><input id="invite-url" readonly hidden aria-label="Invite link"></div><div id="location"><span>YOU ARE HERE</span><strong id="area">The arrival garden</strong><small id="coords"></small></div>
     <div id="crosshair"></div><div id="target"></div><div id="mine-track"><i></i></div>
     <div id="toast" role="status" aria-live="polite"></div>
     <div id="fallback" hidden>Mouse capture unavailable. Move your pointer over the game to look, or use J/L to turn and U/O to look up/down.</div>
@@ -23,18 +23,22 @@
     <section class="menu-card">
       <div class="eyebrow">SKY ISLANDS · CREATIVE LOBBY</div>
       <h1>VibeGame<br><em>Sky Lobby</em></h1>
-      <p>Your new building lobby, in the style of Bedwars Recreation. Explore the islands, mine blocks, and make the world your own.</p>
+      <p>A circular game hall with 12 doorways. Play Bedwars in the first slot, explore the sky islands, and build together in rooms with your friends.</p>
       <button id="play" class="primary">Enter the lobby <span>↵</span></button>
       <div class="key-grid"><div><kbd>WASD</kbd><kbd>↑←↓→</kbd><span>Move around</span></div><div><b>Mouse / touchpad</b><span>Look around</span></div><div><kbd>1</kbd> … <kbd>9</kbd><kbd>0</kbd><span>Select a slot</span></div><div><kbd>E</kbd> / right-click<span>Use item / place block</span></div><div><kbd>Q</kbd> / left-click<span>Hold to mine / swing tool</span></div><div><kbd>I</kbd> / <kbd>Tab</kbd><span>Open inventory</span></div></div>
-      <div class="menu-note">Space jump · Shift sprint · Ctrl sneak · Esc pause<br>J/L turn · U/O look up/down · Scroll to switch slots<br>Your builds save on this browser. This first lobby is solo.</div>
-      <div class="menu-settings"><label>Look sensitivity <input id="sensitivity" type="range" min="1" max="10" value="4"></label><button id="reset">Reset my builds</button></div>
+      <div class="menu-note">Space jump · Shift sprint · Ctrl sneak · Esc pause<br>J/L turn · U/O look up/down · Scroll to switch slots<br><span id="offline-note">Your builds save on this browser. Join the hosted game for shared online rooms.</span></div>
+      <div class="menu-actions"><button id="hall-button" class="secondary">Explore game hall</button><span id="room-menu" hidden><button id="leave-room" class="secondary">Leave room</button></span></div><div class="menu-settings"><label>Look sensitivity <input id="sensitivity" type="range" min="1" max="10" value="4"></label><button id="reset">Reset my builds</button></div>
       <div id="reset-confirm" hidden>Clear your saved blocks? <button id="confirm-reset">Yes, clear builds</button><button id="cancel-reset">Keep them</button></div>
     </section>
-    <div class="scene-caption"><span>VIBEGAME · FIRST BUILD</span><b>A new sky lobby</b><small>Built for Maggie & troniak</small></div>
+    <div class="scene-caption"><span>VIBEGAME · FIRST BUILD</span><b>A hall full of possibilities</b><small>Built for Maggie & troniak</small></div>
   </div>
-  <div id="travel" class="overlay" hidden><section class="travel-card"><div class="eyebrow">YOUR POCKET COMPASS</div><h2>Where to?</h2><button data-travel="spawn">Arrival garden <small>The heart of the island</small></button><button data-travel="build">Builder’s terrace <small>Space to try your ideas</small></button><button data-travel="lookout">Cloud lookout <small>A view from above</small></button><button id="travel-close">Back to exploring</button></section></div>
+  <div id="travel" class="overlay" hidden><section class="travel-card"><div class="eyebrow">YOUR POCKET COMPASS</div><h2>Where to?</h2><button data-travel="hall">Circular game hall <small>12 slots · Bedwars is ready in slot 1</small></button><button data-travel="spawn">Arrival garden <small>The heart of the island</small></button><button data-travel="build">Builder’s terrace <small>Space to try your ideas</small></button><button data-travel="lookout">Cloud lookout <small>A view from above</small></button><button id="travel-close">Back to exploring</button></section></div>
   <div id="inventory" class="overlay" hidden><section class="travel-card"><div class="eyebrow">CREATIVE INVENTORY · INFINITE BLOCKS</div><h2>Your hotbar</h2><div id="inventory-items"></div><p class="inventory-note">Select an item to hold it. E places blocks or uses tools. Hold Q to mine. The island foundation is protected.</p><button id="inventory-close">Back to lobby · I / Tab</button></section></div>
+  <div id="online-join" class="overlay" hidden><section class="travel-card"><div class="eyebrow">PLAY TOGETHER · UP TO 16 PLAYERS</div><h2>Your room in the sky</h2><label for="join-name">Your name</label><input id="join-name" maxlength="20" value="Player" autocomplete="nickname"><button id="join-create" class="primary">Create a new room</button><div class="join-divider">or join your friends</div><label for="join-code">Six-character room code</label><input id="join-code" maxlength="6" placeholder="ABC234" autocomplete="off" spellcheck="false"><button id="join-existing">Join room</button><p id="join-status" role="status" aria-live="polite"></p><button id="join-cancel">Back</button></section></div>
+  <div id="game-slot" class="overlay" hidden><section class="travel-card"><div id="slot-number" class="eyebrow"></div><h2 id="slot-title"></h2><p id="slot-description"></p><a id="launch-game" class="primary" href="https://bedwars-recreation-sky-lobby.hzhou8.chatgpt.site">Play Bedwars Recreation</a><p id="future-game">This slot is waiting for a future game. There is nothing to launch yet.</p><button id="slot-close">Back to game hall</button></section></div>
   <div id="error" class="overlay" hidden><section class="travel-card"><h2>We need WebGL to play</h2><p id="error-message">Try an updated Safari, Chrome, Edge or Firefox with graphics acceleration enabled.</p></section></div>
+  <!-- SERVER_CONFIG -->
+  <script src="world.js"></script>
   <script src="game.js"></script>
 </body>
 </html>

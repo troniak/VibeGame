@@ -9,7 +9,7 @@ fs.mkdirSync(artifacts,{recursive:true});
 const hook=`globalThis.__lobby={get state(){return {player:{...player},yaw,pitch,grounded,selected,state,worldSize:world.size,editCount:edits.size,mining,particles:particles.length,pointerFallback};},setPlayer(p){Object.assign(player,p)},view(y,p){yaw=y;pitch=p},select,at,setEdit,teleport,save,clearInput,update,raycast,collides,placeBlock,play,fallback,advance(seconds){const n=Math.ceil(seconds*120);for(let i=0;i<n;i++)update(seconds/n)},get edits(){return [...edits]}};`;
 (async()=>{
  const server=http.createServer((req,res)=>{
-  const filename=({'/':'index.html','/style.css':'style.css','/game.js':'game.js'})[req.url];
+  const filename=({'/':'index.html','/style.css':'style.css','/game.js':'game.js','/world.js':'world.js','/game-catalog.json':'game-catalog.json'})[req.url];
   if(!filename){res.writeHead(404);res.end();return;}
   res.setHeader('Content-Type',filename.endsWith('.js')?'text/javascript':filename.endsWith('.css')?'text/css':'text/html');
   res.end(fs.readFileSync(path.join(root,filename)));

@@ -1,14 +1,31 @@
-# VibeGame · Sky Lobby
+# VibeGame · Online Sky Lobby & Game Hall
 
-The first game lobby for Maggie and troniak. A Minecraft-style voxel sky island using the renderer, pixel textures, hotbar design and core controls from Maggie's **Bedwars Recreation**.
+A shared Minecraft-style lobby for Maggie and troniak, using Maggie's **Bedwars Recreation** pixel textures, square menus and controls.
 
-## Play
+## Play online
 
-Download this repository (**Code → Download ZIP**), extract it, and open **index.html** in Safari, Chrome, Edge or Firefox. Keep `index.html`, `game.js`, and `style.css` together. No install, account, internet connection or build step is needed to play.
+Open **https://vibegame-skygarden-lobby.hzhou8.chatgpt.site** in Safari, Chrome, Edge or Firefox. Click **Join online lobby**, enter your name, and either **Create a new room** or enter a friend's six-character code.
 
-Alternatively, serve this directory with `python3 -m http.server 8000` and open `http://localhost:8000`.
+Share the code or click **Copy invite link**. Up to 16 players in the same room see one another, move independently, and build or mine the same world. Different codes have separate worlds. Shared builds save on the server and remain when everyone leaves. The game hall and island foundations are protected.
 
-Click **Enter the lobby** to capture the mouse. Press **Esc** to release it and pause. If mouse capture is unavailable, move the pointer over the game to look; J/L and U/O also work.
+## Circular game hall
+
+Use **Explore game hall** on the menu, or select **0**, press **E**, then choose **Circular game hall** on the compass. There is also a bridge south of the arrival island.
+
+Twelve numbered doorways form a circle. Walk up to a doorway and press **E**:
+
+- **Slot 1: Bedwars Recreation** opens the existing shared online Bedwars game. It uses its normal online team lobby and matchmaking.
+- **Slots 2–12** are marked **Coming soon**, ready for future games.
+
+The Bedwars doorway points to **https://bedwars-recreation-sky-lobby.hzhou8.chatgpt.site**, rather than embedding an old copy. Every time Bedwars is republished to that address, the doorway opens that updated version. Players already inside Bedwars should finish their match and reload to receive a new published client.
+
+The catalog comes from `game-catalog.json` on this GitHub repository's `main` branch. The hosted server refreshes it about once a minute, and open clients refresh it once a minute too. Allow up to a few minutes for GitHub caching. Add a ready game with its slot number, name, HTTPS URL and description; no hall reconstruction is needed. During a GitHub outage, the last valid catalog or packaged Bedwars entry remains available.
+
+```json
+{"number":2,"id":"next-game","name":"Your next game","status":"ready","url":"https://your-published-game.example","description":"A new adventure."}
+```
+
+Changing lobby rendering, geometry, shared API or database migrations still requires a tested server build and deployment. Merely committing those files does not redeploy the server. See the deployment notes below for the update workflow.
 
 ## Controls
 
@@ -18,49 +35,57 @@ Click **Enter the lobby** to capture the mouse. Press **Esc** to release it and 
 | Mouse or touchpad movement | Look around |
 | 1–9, then 0 | Select one of 10 hotbar slots |
 | Mouse wheel | Cycle hotbar slots |
-| E or right-click | Place the selected block / use the selected item |
+| E or right-click | Place/use an item; inspect a nearby game doorway |
 | Hold Q or left-click | Mine / swing the selected tool |
 | I or Tab | Open or close inventory |
 | Space | Jump |
 | Shift | Sprint |
-| Ctrl | Sneak; avoid walking off edges |
+| Ctrl | Sneak and avoid walking off edges |
 | J / L | Turn left / right |
 | U / O | Look up / down |
-| Esc | Pause / leave a menu |
+| Esc | Release mouse / open menu |
 
-The original Bedwars E/Q bindings are intentional: **E places, Q mines**. The lobby extends the hotbar to 10 slots, with 0 for the tenth.
+The Bedwars bindings are intentional: **E places, Q mines**. The hotbar extends to ten slots. **8** is the pickaxe, **9** the firework wand, **0** the compass; blocks are in slots 1–7. If the browser cannot capture the mouse, move the pointer over the game or use the keyboard look controls.
 
-## What's in the lobby
+The online world keeps running and other players remain visible when you open a menu. After a lost connection, building waits until reconnection; queued actions retry without duplicating blocks. Names and avatars become visible to the other people in your room. Anyone with your room code can join and edit its unprotected builds, so share it with the people you want to play with.
 
-- Arrival island with an arch, fountain, trees, benches and wool decorations.
-- Oak bridge to a builder's terrace with editable starter blocks.
-- Upper cloud lookout, reachable by jumping up the stone steps or using the compass.
-- Seven infinite building materials, an iron pickaxe, a firework wand and a lobby compass.
-- Solid collisions, gravity, jumping, protected foundations and safe return after falling.
-- Browser-local autosave for placed and mined blocks, with a confirmed reset option in the pause menu.
+## Solo / downloaded source
 
-Use **0, then E** for the travel compass, **8** for the pickaxe, or **9, then E** for fireworks. Select blocks with 1–7 and press E to build against the face under the crosshair. Hold Q to mine blocks above the foundation. The pickaxe mines faster.
+**Code → Download ZIP**, extract it, and open **index.html**. Keep `world.js`, `game.js` and `style.css` beside it. Solo exploration needs no installation, account, network or build step. Downloaded files do not run a multiplayer server; open the hosted link to play together. Solo builds save in the browser separately from online room builds.
 
-This first version is a **solo lobby**. GitHub collaboration shares the source; it does not yet put players in a shared multiplayer world. Builds save only in the current browser and origin, with a limit of 4,000 changed blocks. Glass uses the same opaque pixel texture as the Bedwars game.
+## Source and server
 
-## Source
+- `index.html`, `style.css`, `game.js`: full-screen WebGL game, HUD, hall interactions, avatars and network client.
+- `world.js`: the shared island/hall geometry, protected areas, destinations and ray casting used by browser and server.
+- `game-catalog.json`: editable game slots; slot 1 always uses the live Bedwars URL.
+- `server/worker.js`: Cloudflare Worker API with code-based rooms, authenticated player sessions, movement bounds, line-of-sight editing, action deduplication and D1 compare-and-swap for concurrent changes.
+- `drizzle/`: immutable schema migrations. The production hosting configuration is kept outside GitHub; the Worker expects a D1 binding named `DB`.
+- `build.mjs`: builds a dependency-free Worker with the game assets and database migrations.
+- `tests/`: server integration, original controls checks, and a two-browser online flow.
 
-- `index.html`: full-screen game, menus, inventory and HUD.
-- `style.css`: Bedwars-style square panels and ten-slot hotbar.
-- `game.js`: standalone WebGL renderer, generated textures, world, physics, ray casting, item actions and persistence. No third-party runtime dependencies.
-- `tests/lobby.cjs`: browser integration checks; injects test hooks into the script without exposing them in the shipped game.
+The server saves up to 4,000 changed blocks per room. A room has at most 16 active players; presence times out after 30 seconds without a heartbeat, but its builds remain. Room codes are invitations, not private accounts. The catalog can launch future published games; multiplayer within those games is handled by each game's own server.
 
-## Developer checks
+## Develop and verify
 
-Node.js 20+ is needed only for the optional checks:
+Use **Node.js 24+** for the local SQLite server and tests. Runtime hosting has no npm dependencies. Playwright is only for browser tests:
 
 ```sh
 npm install
 npx playwright install chromium
 npm run check
 npm test
+npm run build
+npm start
 ```
 
-The integration test starts its own local HTTP server and checks WebGL startup, movement, all ten number bindings, scrolling, collisions, jump, placement and mining through both keyboard and mouse, protected blocks, inventory, compass travel, fireworks, camera controls, saved edits, respawn, pause and a smaller viewport. Screenshots go to the ignored `test-results/` folder.
+The local online server prints `http://127.0.0.1:8791`. It saves local rooms to ignored `.local/vibegame.sqlite`; production uses its own D1 database. Browser tests create temporary profiles and an in-memory server database, and write screenshots to ignored `test-results/`.
 
-To use an installed Chrome instead of downloading Chromium, set `CHROME_PATH` to its executable. `LOBBY_URL` can target an already-running local server. The tests use a fresh, temporary browser profile and never touch your normal saved game.
+Set `CHROME_PATH` to an installed Chrome executable to avoid downloading Chromium. `PLAYWRIGHT_MODULE` can point to an existing installation. The solo test also accepts `LOBBY_URL` for an existing static server.
+
+Online checks cover two players sharing position and edits, join codes/invite links, replayed actions, concurrency, protected geometry, edit reach, room isolation, persistence, presence, reconnecting, actual E/Q bindings, compass travel, hall rendering, and the Bedwars launch link.
+
+## Deployment notes
+
+When changing the lobby client or server, run the checks above and republish the existing public VibeGame Site from its maintained hosting checkout. Keep the GitHub source and deployed source in sync. The deployment operator keeps the Site identity and local hosting configuration outside this repository; they are not required to build or test the local server. Production deployments must retain the existing D1 database and apply only new, appended migrations.
+
+When changing Bedwars, republish the existing Bedwars game at the URL in slot 1. Keep that slot linked to the live URL. Future game-catalog entries committed to `main` refresh automatically; full game code changes require publication.
