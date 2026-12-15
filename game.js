@@ -370,7 +370,15 @@ function renderPeers(){
 function renderWorldLabels(vp,e){
  const layer=$('world-labels');const labels=[];
  const project=(x,y,z)=>{const w=vp[3]*x+vp[7]*y+vp[11]*z+vp[15];if(w<=0)return null;const nx=(vp[0]*x+vp[4]*y+vp[8]*z+vp[12])/w,ny=(vp[1]*x+vp[5]*y+vp[9]*z+vp[13])/w;if(Math.abs(nx)>1.15||Math.abs(ny)>1.15)return null;return {x:(nx+1)*innerWidth/2,y:(1-ny)*innerHeight/2};};
- for(const s of VibeWorld.slots){const distance=Math.hypot(e.x-s.x,e.z-s.z);if(distance>42)continue;const p=project(s.x+.5,6.4,s.z+.5);if(p)labels.push({key:'game-'+s.number,...p,text:`${s.number===1?'★ ':''}${gameFor(s.number).name}`,sub:gameFor(s.number).status==='ready'?'WALK THROUGH TO PLAY':'SLOT '+s.number+' · COMING SOON',ready:gameFor(s.number).status==='ready'});}
+ for(const s of VibeWorld.slots){const cx=s.x+.5,cz=s.z+.5,distance=Math.hypot(e.x-cx,e.z-cz);
+  if(distance>42||(e.x-cx)*s.normalX+(e.z-cz)*s.normalZ<=0)continue;
+  // Show only the portal's front label, and hide labels behind another portal.
+  const dx=cx-e.x,dy=6.4-e.y,dz=cz-e.z,obscured=VibeWorld.slots.some(o=>{
+   if(o===s)return false;const ox=o.x+.5,oz=o.z+.5,den=dx*o.normalX+dz*o.normalZ;if(Math.abs(den)<.00001)return false;
+   const t=-((e.x-ox)*o.normalX+(e.z-oz)*o.normalZ)/den;if(t<=0||t>=1)return false;
+   const y=e.y+dy*t,lateral=Math.abs((e.x+dx*t-ox)*o.normalZ-(e.z+dz*t-oz)*o.normalX);
+   return y>1&&y<5&&lateral<o.halfWidth;
+  });if(obscured)continue;const p=project(cx,6.4,cz);if(p)labels.push({key:'game-'+s.number,...p,text:`${s.number===1?'★ ':''}${gameFor(s.number).name}`,sub:gameFor(s.number).status==='ready'?'WALK THROUGH TO PLAY':'SLOT '+s.number+' · COMING SOON',ready:gameFor(s.number).status==='ready'});}
  for(const peer of online.peers.values()){const p=project(peer.drawx,peer.drawy+2.2,peer.drawz);if(p)labels.push({key:peer.id,...p,text:peer.name,sub:'',ready:false});}
  const keep=new Set();for(const l of labels){keep.add(l.key);let node=layer.querySelector(`[data-key="${l.key}"]`);if(!node){node=document.createElement('div');node.dataset.key=l.key;node.append(document.createElement('b'),document.createElement('small'));layer.append(node);}node.className='world-label'+(l.ready?' ready':'');node.style.transform=`translate(${l.x}px,${l.y}px) translate(-50%,-100%)`;node.firstElementChild.textContent=l.text;node.lastElementChild.textContent=l.sub;}
  for(const node of [...layer.children])if(!keep.has(node.dataset.key))node.remove();
