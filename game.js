@@ -13,6 +13,7 @@ const ITEMS={grass:{name:'Grass',block:2},stone:{name:'Stone',block:0},planks:{n
 const SLOTS=Object.keys(ITEMS);
 const HOSTED=Boolean(window.VIBE_HOSTED);
 const online={session:null,connected:false,peers:new Map(),pending:[],nextAction:1,version:-1,busy:false,sharedEdits:{},teleport:null,lastError:0};
+let lastPortalPosition=null,portalCooldown=2;
 let catalog={slots:[{number:1,id:'bedwars',name:'Bedwars Recreation',status:'ready',url:'https://bedwars-recreation-sky-lobby.hzhou8.chatgpt.site'}]};
 let seed=2379; function rng(){seed=(Math.imul(seed,1664525)+1013904223)|0;return(seed>>>0)/4294967296;}
 function textureAtlas(){let c=document.createElement('canvas');c.width=128;c.height=64;let p=c.getContext('2d');const base=['#8e9094','#84603d','#79ad45','#8b6842','#745436','#c09b60','#dacf93','#302440','#c84451','#427bd1','#59a449','#dac24d','#c73545','#356dd2','#4b9e41','#d4b33e','#e4b541','#d4dce2','#4dc9d3','#29b778','#4d853c','#b78059','#687684','#f1ede0','#d7523f','#b8e5ec','#b68a50','#54351f','#292944'];
@@ -272,13 +273,40 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden){if(state==
 window.addEventListener('pagehide',save);
 
 // ----- Circular game hall and shared online rooms -----
+function portalURL(game){
+ const url=new URL(game.url),back=new URL('https://vibegame-skygarden-lobby.hzhou8.chatgpt.site/');
+ back.searchParams.set('room',online.session?.room||'PUBLIC');back.searchParams.set('resume','1');url.searchParams.set('return',back.href);
+ if(game.id==='bedwars'||url.hostname==='bedwars-recreation-sky-lobby.hzhou8.chatgpt.site'){
+  url.searchParams.set('online','1');url.searchParams.set('autojoin','1');url.searchParams.set('room',online.session?.room||'PUBLIC');url.searchParams.set('name',online.session?.name||'Player');
+ }
+ return url.href;
+}
+function renderPortals(){
+ for(const s of VibeWorld.slots){const active=gameFor(s.number).status==='ready',pulse=active?1+.15*Math.sin(clock*3):.38;
+  const x=s.x+.5,z=s.z+.5,width=s.halfWidth*2-.05;
+  drawBox(active?18:7,s.acrossX?x-width/2:x-.06,1.02,s.acrossX?z-.06:z-width/2,s.acrossX?width:.12,3.95,s.acrossX?.12:width,0,[pulse,active?pulse:.65,active?pulse:1]);
+ }
+}
+function departForGame(){online.departing=true;if(online.session)fetch('/api/leave',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+online.session.token},body:'{}',keepalive:true}).catch(()=>{});}
+function checkPortals(dt){
+ portalCooldown=Math.max(0,portalCooldown-dt);const current={x:player.x,y:player.y,z:player.z},previous=lastPortalPosition;lastPortalPosition=current;
+ if(!previous||portalCooldown>0||Math.hypot(current.x-previous.x,current.z-previous.z)>2)return;
+ for(const s of VibeWorld.slots){if(gameFor(s.number).status!=='ready')continue;
+  const cx=s.x+.5,cz=s.z+.5,before=(previous.x-cx)*s.normalX+(previous.z-cz)*s.normalZ,after=(current.x-cx)*s.normalX+(current.z-cz)*s.normalZ;
+  if(before>0&&after<=0){const t=before/(before-after),x=previous.x+(current.x-previous.x)*t,z=previous.z+(current.z-previous.z)*t;
+   const lateral=Math.abs((x-cx)*s.normalZ-(z-cz)*s.normalX);
+   if(lateral<s.halfWidth-.15&&current.y<4.8&&current.y+1.7>1){portalCooldown=4;clearInput();releasePointer();departForGame();location.assign(portalURL(gameFor(s.number)));return;}
+  }
+ }
+}
+
 function gameFor(number){return catalog.slots.find(s=>s.number===number)||{number,name:'Future game',status:'future',description:'This space is reserved for a game we have not built yet.'};}
 function nearbyGate(){if(player.y>5)return null;return VibeWorld.slots.find(s=>Math.hypot(player.x-(s.x+.5),player.z-(s.z+.5))<3.8)||null;}
 function openGameSlot(number){
- const game=gameFor(number);$('slot-title').textContent=game.name;$('slot-number').textContent=`GAME HALL · SLOT ${number} OF 12`;
+ const game=gameFor(number);$('slot-title').textContent=game.name;$('slot-number').textContent=`GAME HALL · SLOT ${number} OF 24`;
  $('slot-description').textContent=game.description||'A new adventure is coming to this slot.';
  $('launch-game').hidden=game.status!=='ready';$('future-game').hidden=game.status==='ready';
- if(game.status==='ready'){$('launch-game').href=game.url;$('launch-game').textContent='Play '+game.name;}
+ if(game.status==='ready'){$('launch-game').href=portalURL(game);$('launch-game').textContent='Play '+game.name;}
  openModal('game-slot');
 }
 function queueEdit(x,y,z,id){online.pending.push({id:online.nextAction++,type:id===null?'mine':'place',x,y,z,...(id===null?{}:{block:id})});}
@@ -298,26 +326,28 @@ function applySnapshot(data){
  for(const id of online.peers.keys())if(!ids.has(id))online.peers.delete(id);
  if(data.you&&(!started||data.corrected)&&Math.hypot(player.x-data.you.x,player.y-data.you.y,player.z-data.you.z)>2.5&&!online.teleport){Object.assign(player,{x:data.you.x,y:data.you.y,z:data.you.z,vy:0});}
  if(data.messages?.length)toast(data.messages[0]);
- $('room-code').textContent=online.session.room;$('player-count').textContent=`${(data.players||[]).length} / 16 players`;
+ const publicRoom=online.session.room==='PUBLIC';$('room-label').textContent=publicRoom?'PUBLIC LOBBY':'PRIVATE ROOM';$('room-code').textContent=publicRoom?'':online.session.room;$('player-count').textContent=`${(data.players||[]).length}${publicRoom?'':' / 16'} players`;$('copy-room').textContent=publicRoom?'Copy public link':'Copy invite link';$('return-public').hidden=publicRoom;
 }
 async function post(path,body,token=online.session?.token){
  const response=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:JSON.stringify(body),signal:AbortSignal.timeout(8000)});
  let data;try{data=await response.json();}catch{throw Error('The game server is unavailable. Please try again.');}
  if(!response.ok){const error=Error(data.error||'Could not reach this room.');error.status=response.status;throw error;}return data;
 }
-async function joinRoom(create){
- if(online.busy)return;online.busy=true;$('join-status').textContent=create?'Creating your room…':'Joining the shared lobby…';
+async function joinRoom(create,publicRoom=false){
+ if(online.joining)return;online.joining=true;online.busy=true;$('join-status').textContent=create?'Creating your room…':'Joining the shared lobby…';
+ const resumeJoin=new URLSearchParams(location.search).get('resume')==='1';
  try{
-  const data=await post('join',{create,room:$('join-code').value,name:$('join-name').value},null);
+  const data=await post('join',{create,public:publicRoom,room:$('join-code').value,name:$('join-name').value},null);
+  const previous=online.session;if(previous)fetch('/api/leave',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+previous.token},body:'{}',keepalive:true}).catch(()=>{});
   online.session=data.session;online.connected=true;online.pending=[];online.nextAction=1;online.version=-1;edits.clear();
   try{sessionStorage.setItem('vibegame.session',JSON.stringify(data.session));}catch{}
   history.replaceState(null,'','?room='+data.session.room);$('online-join').hidden=true;$('room-panel').hidden=false;$('room-menu').hidden=false;
-  Object.assign(player,{...destinations.spawn,vy:0});applySnapshot(data);started=true;play();
-  $('reset').hidden=true;$('join-status').textContent='';toast('Room '+data.session.room+' is ready. Share its code or invite link!');
- }catch(e){$('join-status').textContent=e.message;}finally{online.busy=false;}
+  Object.assign(player,{...destinations.spawn,vy:0});applySnapshot(data);started=true;if(resumeJoin)teleport('hall');play();
+  $('reset').hidden=true;$('join-status').textContent='';toast(data.session.room==='PUBLIC'?'Welcome to the public lobby! Everyone choosing public play meets here.':'Private room '+data.session.room+' is ready. Share its invite code!');
+ }catch(e){$('join-status').textContent=e.message;}finally{online.joining=false;online.busy=false;}
 }
 async function syncRoom(){
- if(!online.session||online.busy)return;online.busy=true;
+ if(!online.session||online.busy||online.joining||online.departing)return;online.busy=true;
  const teleport=online.teleport,session=online.session;
  try{
   const data=await post('sync',{version:online.version,pose:{x:player.x,y:player.y,z:player.z,yaw,pitch,selected,sneak:!!(keys.ControlLeft||keys.ControlRight)},actions:online.pending.slice(0,8),...(teleport?{teleport}:{})},session.token);
@@ -340,7 +370,7 @@ function renderPeers(){
 function renderWorldLabels(vp,e){
  const layer=$('world-labels');const labels=[];
  const project=(x,y,z)=>{const w=vp[3]*x+vp[7]*y+vp[11]*z+vp[15];if(w<=0)return null;const nx=(vp[0]*x+vp[4]*y+vp[8]*z+vp[12])/w,ny=(vp[1]*x+vp[5]*y+vp[9]*z+vp[13])/w;if(Math.abs(nx)>1.15||Math.abs(ny)>1.15)return null;return {x:(nx+1)*innerWidth/2,y:(1-ny)*innerHeight/2};};
- for(const s of VibeWorld.slots){const distance=Math.hypot(e.x-s.x,e.z-s.z);if(distance>42)continue;const p=project(s.x+.5,6.4,s.z+.5);if(p)labels.push({key:'game-'+s.number,...p,text:`${s.number===1?'★ ':''}${gameFor(s.number).name}`,sub:gameFor(s.number).status==='ready'?'E TO PLAY':'SLOT '+s.number+' · COMING SOON',ready:gameFor(s.number).status==='ready'});}
+ for(const s of VibeWorld.slots){const distance=Math.hypot(e.x-s.x,e.z-s.z);if(distance>42)continue;const p=project(s.x+.5,6.4,s.z+.5);if(p)labels.push({key:'game-'+s.number,...p,text:`${s.number===1?'★ ':''}${gameFor(s.number).name}`,sub:gameFor(s.number).status==='ready'?'WALK THROUGH TO PLAY':'SLOT '+s.number+' · COMING SOON',ready:gameFor(s.number).status==='ready'});}
  for(const peer of online.peers.values()){const p=project(peer.drawx,peer.drawy+2.2,peer.drawz);if(p)labels.push({key:peer.id,...p,text:peer.name,sub:'',ready:false});}
  const keep=new Set();for(const l of labels){keep.add(l.key);let node=layer.querySelector(`[data-key="${l.key}"]`);if(!node){node=document.createElement('div');node.dataset.key=l.key;node.append(document.createElement('b'),document.createElement('small'));layer.append(node);}node.className='world-label'+(l.ready?' ready':'');node.style.transform=`translate(${l.x}px,${l.y}px) translate(-50%,-100%)`;node.firstElementChild.textContent=l.text;node.lastElementChild.textContent=l.sub;}
  for(const node of [...layer.children])if(!keep.has(node.dataset.key))node.remove();
@@ -352,14 +382,16 @@ function leaveRoom(){
  $('room-panel').hidden=true;$('room-menu').hidden=true;pause();$('reset').hidden=false;edits.clear();generate();started=false;$('play').textContent='Join online lobby';
 }
 function initOnline(){
- $('slot-close').onclick=play;$('join-create').onclick=()=>joinRoom(true);$('join-existing').onclick=()=>joinRoom(false);$('join-cancel').onclick=pause;
+ $('launch-game').onclick=departForGame;$('change-room').onclick=()=>openModal('online-join');$('slot-close').onclick=play;$('join-public').onclick=()=>joinRoom(false,true);$('return-public').onclick=()=>joinRoom(false,true);$('join-create').onclick=()=>joinRoom(true);$('join-existing').onclick=()=>joinRoom(false);$('join-cancel').onclick=pause;
  $('hall-button').onclick=()=>{if(HOSTED&&!online.session){openModal('online-join');return;}if(!started){started=true;}teleport('hall');play();};
  $('leave-room').onclick=leaveRoom;
  $('copy-room').onclick=async()=>{const value=location.origin+location.pathname+'?room='+online.session.room;try{await navigator.clipboard.writeText(value);toast('Invite link copied. Room code: '+online.session.room);}catch{$('invite-url').value=value;$('invite-url').hidden=false;$('invite-url').focus();$('invite-url').select();toast('Copy the selected invite link, or share the room code.');}};
- const code=new URLSearchParams(location.search).get('room');if(code)$('join-code').value=code.toUpperCase().slice(0,6);
- if(HOSTED){$('play').textContent='Join online lobby';$('offline-note').textContent='Create a room and share its code. Everyone in that room explores and builds together.';
-  try{const saved=JSON.parse(sessionStorage.getItem('vibegame.session')||'null');if(saved?.token&&saved?.room){online.session=saved;$('room-panel').hidden=false;$('room-menu').hidden=false;$('reset').hidden=true;online.connected=false;syncRoom().then(()=>{if(online.connected){started=true;toast('Reconnected to room '+saved.room+'. Click Return to lobby to play.');$('play').textContent='Return to lobby';}});}}catch{}
+ const params=new URLSearchParams(location.search),resume=params.get('resume')==='1';const code=params.get('room');if(code)$('join-code').value=code.toUpperCase().slice(0,6);
+ if(HOSTED){$('play').textContent='Join online lobby';$('offline-note').textContent='Enter the public lobby to meet everyone, or host a private room and invite friends.';
+  try{const saved=JSON.parse(sessionStorage.getItem('vibegame.session')||'null');if(saved?.token&&saved?.room&&(!code||saved.room===code)){online.session=saved;$('room-panel').hidden=false;$('room-menu').hidden=false;$('reset').hidden=true;online.connected=false;syncRoom().then(()=>{if(online.connected){started=true;toast('Reconnected to room '+saved.room+'. Click Return to lobby to play.');$('play').textContent='Return to lobby';if(resume){teleport('hall');play();toast('Welcome back to the game hall!');}}});}}catch{}
+  if(resume&&!online.session){$('join-code').value=code||'PUBLIC';joinRoom(false,!code||code==='PUBLIC');}
  }
+ window.addEventListener('pageshow',()=>{online.departing=false;if(online.session)syncRoom();});
  refreshCatalog();setInterval(refreshCatalog,60000);setInterval(syncRoom,200);
 }
 
@@ -389,14 +421,14 @@ function render(){
  for(const [x,y,z] of [[-30,19,-35],[12,24,-50],[34,21,15],[-28,23,27]]){
   drawBox(23,x+Math.sin(clock*.015)*2,y,z,13,1.5,5);drawBox(23,x+3,y+1.5,z+1,6,1,3);
  }
- renderPeers();renderWorldLabels(multiply(proj,view),e);
+ renderPortals();renderPeers();renderWorldLabels(multiply(proj,view),e);
  for(const p of particles)drawBox(BLOCKS[p.id]?.tile??18,p.x,p.y,p.z,.13,.13,.13);
  if(state==='playing'&&target)drawOutline(target.block);
 }
 function update(dt){
  clock+=dt;for(const p of online.peers.values()){const t=Math.min(1,dt*14);for(const axis of ['x','y','z'])p['draw'+axis]+=(p[axis]-p['draw'+axis])*t;}cooldown=Math.max(0,cooldown-dt);swing=Math.max(0,swing-dt);if(swing===0)$('hand').classList.remove('swing');
  if(state==='playing'){
-  move(dt);target=raycast();
+  move(dt);checkPortals(dt);target=raycast();
   if(keys.KeyQ||buttons[0])mineBlock(dt);else{mining=0;miningKey='';}
   if((keys.KeyE||buttons[2])&&ITEMS[SLOTS[selected]].block!==undefined&&cooldown===0)placeBlock();
   const b=target?.block,gate=nearbyGate();$('target').textContent=gate?`${gameFor(gate.number).name} · E to view`:b?`${BLOCKS[b.id].name}${b.protected?' · protected foundation':' · Q to mine'}`:'';

@@ -4,9 +4,10 @@ import {readFileSync} from 'node:fs';
 import worker,{liveCatalog} from '../dist/server/index.js';
 import {d1Adapter} from '../server/sqlite-adapter.mjs';
 const W=globalThis.VibeWorld;
-assert.equal(W.slots.length,12);assert.equal(new Set(W.slots.map(s=>s.number)).size,12);
-assert(W.slots.every(s=>Math.abs(Math.hypot(s.x,s.z-48)-17)<.7),'slots form a circle');
-const base=W.createWorld();assert(base.get('0,0,48')?.protected);assert(W.reserved(0,3,31));assert(!W.reserved(28,1,1));
+assert.equal(W.slots.length,24);assert.equal(new Set(W.slots.map(s=>s.number)).size,24);
+assert(W.slots.every(s=>Math.abs(Math.hypot(s.x,s.z-48)-(s.ring==='inner'?8:17))<.7),'slots form a circle');
+for(const s of W.slots){const dot=s.x*s.normalX+(s.z-48)*s.normalZ;assert(s.ring==='inner'?dot>0:dot<0,'inner portals face outward and outer portals face inward');}
+const base=W.createWorld();for(const s of W.slots)assert(!base.has(W.key(s.x,1,s.z)),'portal openings remain walkable');assert(base.get('0,0,48')?.protected);assert(W.reserved(0,3,31));assert(!W.reserved(28,1,1));
 const sqlite=new DatabaseSync(':memory:');sqlite.exec(readFileSync(new URL('../drizzle/0000_shared_hall.sql',import.meta.url),'utf8').replaceAll('--> statement-breakpoint',''));
 const env={DB:d1Adapter(sqlite),LOCAL_ONLY:true};let now=100000;
 async function call(path,body={},session=null,method='POST',origin='https://vibe.test'){
@@ -15,8 +16,10 @@ async function call(path,body={},session=null,method='POST',origin='https://vibe
 }
 // The clock is explicit for deterministic presence and movement checks.
 async function timed(path,body={},session=null){const {api}=await import('../dist/server/index.js');try{const r=await api(new Request('https://vibe.test/api/'+path,{method:'POST',headers:{'Content-Type':'application/json',...(session?{Authorization:'Bearer '+session.token}:{})},body:JSON.stringify(body)}),env,now);return {status:r.status,...await r.json()};}catch(e){return {status:e.status||500,error:e.message};}}
+const publicPlayers=await Promise.all(Array.from({length:18},(_,i)=>timed('join',{public:true,name:'Public'+i})));assert(publicPlayers.every(p=>p.room==='PUBLIC'&&p.roomType==='public'&&p.status===200));
+const privateFromPublic=await timed('join',{create:true,room:'PUBLIC',name:'Private host'});assert.notEqual(privateFromPublic.room,'PUBLIC','hosting stays private even from a public invite');
 const alice=await timed('join',{create:true,name:'Alice'});assert.equal(alice.status,200);assert.match(alice.room,/^[A-Z2-9]{6}$/);
-const bob=await timed('join',{room:alice.room,name:'Bob'});assert.equal(bob.room,alice.room);assert.equal(bob.players.length,2);assert(!JSON.stringify(bob.players).includes(alice.session.token),'peer tokens stay private');
+const bob=await timed('join',{room:alice.room,name:'Bob'});assert.equal(bob.room,alice.room);assert.equal(bob.players.length,2);assert.equal(bob.roomType,'private');assert(!bob.players.some(p=>p.name.startsWith('Public')));assert(!JSON.stringify(bob.players).includes(alice.session.token),'peer tokens stay private');
 assert.equal((await timed('join',{room:'ZZZZZZ'})).status,404);
 assert.equal((await call('sync',{})).status,401);
 assert.equal((await call('sync',{},alice.session,'POST','https://other.test')).status,403);
@@ -45,5 +48,5 @@ const crowded=await timed('join',{create:true,name:'Host'});const joins=await Pr
 await timed('leave',{},crowded.session);assert.equal((await timed('join',{room:crowded.room,name:'Replacement'})).status,200);
 // Registry updates come from the GitHub main branch, and invalid definitions are ignored.
 const originalFetch=globalThis.fetch,originalNow=Date.now;let stamp=1000,fetches=0;Date.now=()=>stamp;
-try{globalThis.fetch=async url=>{assert(String(url).includes('troniak/VibeGame/main/game-catalog.json'));fetches++;return new Response(JSON.stringify({schema:1,slots:[{number:1,id:'bedwars',name:'Updated Bedwars',status:'ready',url:'https://bedwars-recreation-sky-lobby.hzhou8.chatgpt.site'},{number:2,name:'Future Adventure',status:'ready',url:'javascript:bad'},{number:13,name:'Outside hall'}]}));};let updated=await liveCatalog({});assert.equal(updated.slots[0].name,'Updated Bedwars');assert.equal(updated.slots[1].status,'future');assert.equal(updated.slots.length,2);await liveCatalog({});assert.equal(fetches,1);stamp+=61000;await liveCatalog({});assert.equal(fetches,2,'registry refreshes without redeployment');}finally{globalThis.fetch=originalFetch;Date.now=originalNow;}
+try{globalThis.fetch=async url=>{assert(String(url).includes('troniak/VibeGame/main/game-catalog.json'));fetches++;return new Response(JSON.stringify({schema:1,slots:[{number:1,id:'bedwars',name:'Updated Bedwars',status:'ready',url:'https://bedwars-recreation-sky-lobby.hzhou8.chatgpt.site'},{number:2,name:'Future Adventure',status:'ready',url:'javascript:bad'},{number:25,name:'Outside hall'}]}));};let updated=await liveCatalog({});assert.equal(updated.slots[0].name,'Updated Bedwars');assert.equal(updated.slots[1].status,'future');assert.equal(updated.slots.length,2);await liveCatalog({});assert.equal(fetches,1);stamp+=61000;await liveCatalog({});assert.equal(fetches,2,'registry refreshes without redeployment');}finally{globalThis.fetch=originalFetch;Date.now=originalNow;}
 sqlite.close();console.log('PASS shared server: circular slots, two-player state, shared edits, duplicate retries, concurrent capacity, protection/reach, pose bounds, room isolation, durable builds, presence/leave, stable Bedwars URL and live GitHub catalog.');

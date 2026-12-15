@@ -1,6 +1,13 @@
 {
   "schema": 1,
   "slots": [
-    {"number":1,"id":"bedwars","name":"Bedwars Recreation","status":"ready","url":"https://bedwars-recreation-sky-lobby.hzhou8.chatgpt.site","description":"Shared 4v4v4v4 Bedwars. Choose teams in the online game lobby. This doorway always opens the latest published version."}
+    {
+      "number": 1,
+      "id": "bedwars",
+      "name": "Bedwars Recreation",
+      "status": "ready",
+      "url": "https://bedwars-recreation-sky-lobby.hzhou8.chatgpt.site",
+      "description": "Step through to queue for 4v4v4v4 Bedwars. Every 16 players start a match immediately; after 30 seconds, bots fill empty spots. Private rooms stay together in their own queue. Match end returns you to the game hall."
+    }
   ]
 }

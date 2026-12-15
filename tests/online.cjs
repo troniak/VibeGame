@@ -2,7 +2,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),http=require('node:http');
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 const root=path.resolve(__dirname,'..'),artifacts=path.join(root,'test-results');fs.mkdirSync(artifacts,{recursive:true});
-const hook=`globalThis.__onlineTest={get state(){return {player:{...player},state,room:online.session?.room,connected:online.connected,pending:online.pending.length,peers:[...online.peers.values()],teleport:online.teleport,yaw,keys:{...keys},gate:nearbyGate()?.number};},setPlayer(p){Object.assign(player,p)},view(y,p){yaw=y;pitch=p},at,select,teleport,advance(t){for(let i=0;i<Math.ceil(t*120);i++)update(t/Math.ceil(t*120));}};`;
+const hook=`globalThis.__onlineTest={get state(){return {player:{...player},state,room:online.session?.room,connected:online.connected,pending:online.pending.length,peers:[...online.peers.values()],teleport:online.teleport,yaw,keys:{...keys},gate:nearbyGate()?.number};},setPlayer(p){Object.assign(player,p)},preparePortal(z){Object.assign(player,{x:.5,y:1.005,z,vy:0});yaw=0;pitch=0;lastPortalPosition={...player};portalCooldown=0},view(y,p){yaw=y;pitch=p},at,select,teleport,advance(t){for(let i=0;i<Math.ceil(t*120);i++)update(t/Math.ceil(t*120));}};`;
 (async()=>{
  const {DatabaseSync}=await import('node:sqlite');const {d1Adapter}=await import('../server/sqlite-adapter.mjs');const worker=(await import('../dist/server/index.js')).default;
  const sqlite=new DatabaseSync(':memory:');sqlite.exec(fs.readFileSync(path.join(root,'drizzle/0000_shared_hall.sql'),'utf8').replaceAll('--> statement-breakpoint',''));const env={DB:d1Adapter(sqlite),LOCAL_ONLY:true};
@@ -36,15 +36,20 @@ const hook=`globalThis.__onlineTest={get state(){return {player:{...player},stat
   await alice.waitForFunction(()=>__onlineTest.state.player.z>40&&__onlineTest.state.teleport===null);
   await bob.waitForFunction(()=>__onlineTest.state.peers.some(p=>p.name==='Alice'&&p.z>40));
   await alice.screenshot({path:path.join(artifacts,'online-game-hall.png')});
-  // Walk from the center to slot one, then E opens the real Bedwars doorway.
-  await alice.keyboard.down('w');await alice.keyboard.down('Shift');
-  for(let i=0;i<8;i++){await alice.evaluate(()=>__onlineTest.advance(.2));await alice.waitForTimeout(200);}
-  await alice.keyboard.up('w');await alice.keyboard.up('Shift');const walked=await alice.evaluate(()=>__onlineTest.state);assert.equal(walked.gate,1,'walk reaches Bedwars gate: '+JSON.stringify(walked));await alice.keyboard.press('e');
-  await alice.waitForSelector('#game-slot:not([hidden])');assert.equal(await alice.textContent('#slot-title'),'Bedwars Recreation');assert.equal(await alice.getAttribute('#launch-game','href'),'https://bedwars-recreation-sky-lobby.hzhou8.chatgpt.site');
+  // Stand at the portal approach to inspect its destination without entering yet.
+  await alice.evaluate(()=>__onlineTest.preparePortal(34.5));await alice.keyboard.press('e');
+  await alice.waitForSelector('#game-slot:not([hidden])');assert.equal(await alice.textContent('#slot-title'),'Bedwars Recreation');
+  const launch=new URL(await alice.getAttribute('#launch-game','href'));assert.equal(launch.origin,'https://bedwars-recreation-sky-lobby.hzhou8.chatgpt.site');assert.equal(launch.searchParams.get('room'),code);assert.equal(launch.searchParams.get('autojoin'),'1');assert(new URL(launch.searchParams.get('return')).searchParams.get('resume')==='1');
   await alice.screenshot({path:path.join(artifacts,'bedwars-doorway.png')});
   // The future slots are honest empty spaces, and cannot launch a fake game.
-  await alice.click('#slot-close');await alice.keyboard.press('Escape');await alice.click('#leave-room');await bob.waitForFunction(()=>__onlineTest.state.peers.length===0);
+  await alice.click('#slot-close');
+  await alice.route('https://bedwars-recreation-sky-lobby.hzhou8.chatgpt.site/**',r=>r.fulfill({contentType:'text/html',body:'<h1>Bedwars queue destination</h1>'}));
+  await alice.evaluate(()=>__onlineTest.preparePortal(31.8));await alice.keyboard.down('w');for(let i=0;i<10&&!alice.url().includes('bedwars-recreation');i++){await alice.evaluate(()=>__onlineTest.advance(.15)).catch(()=>{});await alice.waitForTimeout(60);}await alice.keyboard.up('w');
+  await alice.waitForURL('https://bedwars-recreation-sky-lobby.hzhou8.chatgpt.site/**');assert(new URL(alice.url()).searchParams.get('return'));
+  await alice.goto(origin+'?room='+code+'&resume=1');await alice.waitForFunction(()=>__onlineTest.state.connected&&__onlineTest.state.state==='playing'&&__onlineTest.state.player.z>40);
+  await alice.keyboard.press('Escape');await alice.click('#return-public');await alice.waitForFunction(()=>__onlineTest.state.room==='PUBLIC');await bob.waitForFunction(()=>__onlineTest.state.peers.length===0);
+  const guest=await newPage();await guest.goto(origin);await guest.click('#play');await guest.fill('#join-name','Public guest');await guest.click('#join-public');await guest.waitForFunction(()=>__onlineTest.state.room==='PUBLIC'&&__onlineTest.state.peers.length===1);assert.equal(await guest.textContent('#room-label'),'PUBLIC LOBBY');await guest.keyboard.press('Escape');await guest.click('#change-room');await guest.fill('#join-code','PUBLIC');await guest.click('#join-create');await guest.waitForFunction(()=>__onlineTest.state.room&&__onlineTest.state.room!=='PUBLIC');assert.equal(await guest.textContent('#room-label'),'PRIVATE ROOM');
   assert.deepEqual(errors,[],'no browser runtime errors');
-  console.log('PASS online browser: create/join by code and invite URL, two independent browsers see avatars and edits, paused presence, keyboard mining, reconnect, compass hall travel, circular hall, live Bedwars slot and leave.');
+  console.log('PASS online browser: create/join by code and invite URL, two independent browsers see avatars and edits, paused presence, keyboard mining, reconnect, compass hall travel, two portal rings, walk-through Bedwars launch, original-room resume, shared public hall and private isolation.');
  }finally{if(browser)await browser.close();server.close();sqlite.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -2,7 +2,10 @@
 (function(root){
 const key=(x,y,z)=>`${x},${y},${z}`;
 const HALL={x:0,z:48,radius:23};
-const slots=Array.from({length:12},(_,i)=>{const angle=-Math.PI/2+i*Math.PI/6;return {number:i+1,x:Math.round(Math.cos(angle)*17),z:48+Math.round(Math.sin(angle)*17),angle};});
+const slots=[...Array.from({length:12},(_,i)=>{const angle=-Math.PI/2+i*Math.PI/6;return {number:i+1,x:Math.round(Math.cos(angle)*17),z:48+Math.round(Math.sin(angle)*17),angle,ring:'outer'};}),...Array.from({length:12},(_,i)=>{const angle=-Math.PI/2+i*Math.PI/6;return {number:i+13,x:Math.round(Math.cos(angle)*8),z:48+Math.round(Math.sin(angle)*8),angle,ring:'inner'};})].map(s=>{
+ const acrossX=Math.abs(Math.sin(s.angle))>=Math.abs(Math.cos(s.angle)),sign=s.ring==='inner'?1:-1;
+ return {...s,acrossX,normalX:acrossX?0:Math.sign(Math.cos(s.angle))*sign,normalZ:acrossX?Math.sign(Math.sin(s.angle))*sign:0,halfWidth:s.ring==='inner'?.5:1.5};
+});
 const destinations={spawn:{x:.5,y:1.01,z:13.5,yaw:0,pitch:-.12},build:{x:28.5,y:1.01,z:.5,yaw:-Math.PI/2,pitch:-.15},lookout:{x:-2.5,y:5.01,z:-30.5,yaw:Math.PI,pitch:-.2},hall:{x:.5,y:1.01,z:44.5,yaw:0,pitch:-.08}};
 function reserved(x,y,z){return Math.hypot(x-HALL.x,z-HALL.z)<=HALL.radius+1||Math.abs(x)<=4&&z>=19&&z<=27;}
 function createWorld(){
@@ -62,17 +65,16 @@ function buildHall(){
  box(-3,0,18,7,1,10,5,true);
  for(let z=19;z<=26;z++){put(-4,1,z,4,true);put(4,1,z,4,true);}
  for(const slot of slots){
-  const acrossX=Math.abs(Math.sin(slot.angle))>=Math.abs(Math.cos(slot.angle));
-  const color=slot.number===1?8:22;
-  for(const sign of [-1,1])box(slot.x+(acrossX?sign*2:0),1,slot.z+(acrossX?0:sign*2),1,4,1,color,true);
-  if(acrossX)box(slot.x-2,5,slot.z,5,1,1,slot.number===1?16:23,true);
-  else box(slot.x,5,slot.z-2,1,1,5,slot.number===1?16:23,true);
-  // Pedestal inside every slot. The first displays an unmistakable red bed.
-  box(slot.x-1,1,slot.z-1,3,1,3,slot.number===1?5:0,true);
-  if(slot.number===1){put(slot.x,2,slot.z,12,true);put(slot.x,2,slot.z-1,12,true);}
-  else put(slot.x,2,slot.z,22,true);
-  const px=Math.round(Math.cos(slot.angle)*22),pz=48+Math.round(Math.sin(slot.angle)*22);
-  box(px,1,pz,1,7,1,23,true);put(px,8,pz,16,true);
+  const acrossX=slot.acrossX,r=slot.ring==='inner'?1:2,color=slot.number===1?8:slot.ring==='inner'?7:22;
+  for(const sign of [-1,1])box(slot.x+(acrossX?sign*r:0),1,slot.z+(acrossX?0:sign*r),1,4,1,color,true);
+  if(acrossX)box(slot.x-r,5,slot.z,r*2+1,1,1,slot.number===1?16:23,true);
+  else box(slot.x,5,slot.z-r,1,1,r*2+1,slot.number===1?16:23,true);
+  // Portal openings stay clear: decorative beds never block the walk-through path.
+  put(slot.x,0,slot.z,slot.number===1?8:slot.ring==='inner'?7:22,true);
+  if(slot.ring==='outer'){
+   const px=Math.round(Math.cos(slot.angle)*22),pz=48+Math.round(Math.sin(slot.angle)*22);
+   box(px,1,pz,1,7,1,23,true);put(px,8,pz,16,true);
+  }
  }
  // An open circular roof ring, with the sky visible through its middle.
  for(let x=-23;x<=23;x++)for(let z=25;z<=71;z++){const d=Math.hypot(x,z-48);if(d>=21&&d<=23)put(x,9,z,23,true);}

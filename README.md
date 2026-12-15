@@ -4,18 +4,18 @@ A shared Minecraft-style lobby for Maggie and troniak, using Maggie's **Bedwars 
 
 ## Play online
 
-Open **https://vibegame-skygarden-lobby.hzhou8.chatgpt.site** in Safari, Chrome, Edge or Firefox. Click **Join online lobby**, enter your name, and either **Create a new room** or enter a friend's six-character code.
+Open **https://vibegame-skygarden-lobby.hzhou8.chatgpt.site** in Safari, Chrome, Edge or Firefox. Click **Join online lobby**, enter your name, and choose **Enter public lobby**, **Host a private room**, or enter a friend's six-character private code.
 
-Share the code or click **Copy invite link**. Up to 16 players in the same room see one another, move independently, and build or mine the same world. Different codes have separate worlds. Shared builds save on the server and remain when everyone leaves. The game hall and island foundations are protected.
+Everyone choosing public play enters the same public hall. Private rooms remain separate; share their code or click **Copy invite link**. Up to 16 players in a private room see one another, move independently, and build or mine the same world. Different codes have separate worlds. Shared builds save on the server and remain when everyone leaves. The game hall and island foundations are protected.
 
 ## Circular game hall
 
 Use **Explore game hall** on the menu, or select **0**, press **E**, then choose **Circular game hall** on the compass. There is also a bridge south of the arrival island.
 
-Twelve numbered doorways form a circle. Walk up to a doorway and press **E**:
+There are 24 walk-through portals: 12 in the outer ring facing inward and 12 in a smaller central ring facing outward. Step through the front of a ready portal to launch the game; E still shows its details:
 
-- **Slot 1: Bedwars Recreation** opens the existing shared online Bedwars game. It uses its normal online team lobby and matchmaking.
-- **Slots 2–12** are marked **Coming soon**, ready for future games.
+- **Slot 1: Bedwars Recreation** opens the existing shared online Bedwars game. The portal automatically queues you for an online match. Public players share the public queue; each private room has its own queue. A group of 16 starts immediately. Smaller groups launch after 30 seconds, filling the other spots with bots. When the match finishes, a short victory screen is followed by an automatic return to the same public/private hall.
+- **Slots 2–24** are marked **Coming soon**, ready for future games.
 
 The Bedwars doorway points to **https://bedwars-recreation-sky-lobby.hzhou8.chatgpt.site**, rather than embedding an old copy. Every time Bedwars is republished to that address, the doorway opens that updated version. Players already inside Bedwars should finish their match and reload to receive a new published client.
 
@@ -35,7 +35,7 @@ Changing lobby rendering, geometry, shared API or database migrations still requ
 | Mouse or touchpad movement | Look around |
 | 1–9, then 0 | Select one of 10 hotbar slots |
 | Mouse wheel | Cycle hotbar slots |
-| E or right-click | Place/use an item; inspect a nearby game doorway |
+| E or right-click | Place/use an item; inspect a nearby portal |
 | Hold Q or left-click | Mine / swing the selected tool |
 | I or Tab | Open or close inventory |
 | Space | Jump |
@@ -63,7 +63,7 @@ The online world keeps running and other players remain visible when you open a 
 - `build.mjs`: builds a dependency-free Worker with the game assets and database migrations.
 - `tests/`: server integration, original controls checks, and a two-browser online flow.
 
-The server saves up to 4,000 changed blocks per room. A room has at most 16 active players; presence times out after 30 seconds without a heartbeat, but its builds remain. Room codes are invitations, not private accounts. The catalog can launch future published games; multiplayer within those games is handled by each game's own server.
+The server saves up to 4,000 changed blocks per room. A private room has at most 16 active players; the public hall is not limited to a single 16-player match; presence times out after 30 seconds without a heartbeat, but its builds remain. Room codes are invitations, not private accounts. The catalog can launch future published games; multiplayer within those games is handled by each game's own server.
 
 ## Develop and verify
 
@@ -89,3 +89,5 @@ Online checks cover two players sharing position and edits, join codes/invite li
 When changing the lobby client or server, run the checks above and republish the existing public VibeGame Site from its maintained hosting checkout. Keep the GitHub source and deployed source in sync. The deployment operator keeps the Site identity and local hosting configuration outside this repository; they are not required to build or test the local server. Production deployments must retain the existing D1 database and apply only new, appended migrations.
 
 When changing Bedwars, republish the existing Bedwars game at the URL in slot 1. Keep that slot linked to the live URL. Future game-catalog entries committed to `main` refresh automatically; full game code changes require publication.
+
+Future games receive a `return` URL parameter when entered through a portal. They should navigate to that destination after their match finishes. Bedwars implements this return flow and preserves the original room. Only ready portals activate; unfinished slots remain inactive.

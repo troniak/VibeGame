@@ -1,7 +1,7 @@
 // Persistent shared lobby. D1 compare-and-swap keeps edits correct across Worker instances.
 import '../world.js';
 const W=globalThis.VibeWorld,BASE=W.createWorld();
-const ALLOWED=new Set([2,0,5,22,20,25,16]),CAPACITY=16,PRESENT_MS=30000;
+const ALLOWED=new Set([2,0,5,22,20,25,16]),CAPACITY=16,PUBLIC_ROOM='PUBLIC',PRESENT_MS=30000;
 const json=(value,status=200)=>new Response(JSON.stringify(value),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 function fail(message,status=400){const e=new Error(message);e.status=status;throw e;}
 const uid=()=>crypto.randomUUID();
@@ -23,7 +23,7 @@ function pose(input,previous,now,seen,get,teleport){
  Object.assign(p,{x:input.x,y:input.y,z:input.z,yaw:((input.yaw%(Math.PI*2))+Math.PI*2)%(Math.PI*2),pitch:Math.max(-1.5,Math.min(1.5,input.pitch)),selected:Number.isInteger(input.selected)?Math.max(0,Math.min(9,input.selected)):0,sneak:input.sneak===true});
  if(collides(get,p))return previous;return p;
 }
-function snapshot(row,players,self,version=-1){const data=JSON.parse(row.data);return {room:row.code,version:row.version,...(version!==row.version?{edits:data.edits}:{}),players,you:players.find(p=>p.id===self),ack:data.acks[self]?.seq||0};}
+function snapshot(row,players,self,version=-1){const data=JSON.parse(row.data);return {room:row.code,roomType:row.code===PUBLIC_ROOM?'public':'private',version:row.version,...(version!==row.version?{edits:data.edits}:{}),players,you:players.find(p=>p.id===self),ack:data.acks[self]?.seq||0};}
 async function authenticate(db,req){const token=req.headers.get('Authorization')?.replace(/^Bearer /,'');if(!token||token.length>160)fail('Join a room to play.',401);const p=await db.prepare('SELECT * FROM vibe_players WHERE token_hash = ?').bind(await hash(token)).first();if(!p)fail('Your session expired. Join the room again.',401);return p;}
 export async function api(request,env,now=Date.now()){
  const url=new URL(request.url);
@@ -38,16 +38,17 @@ export async function api(request,env,now=Date.now()){
  const db=env.DB;
  if(url.pathname==='/api/join'){
   let room=String(body.room||'').trim().toUpperCase();
-  if(body.create===true){
+  if(body.public===true||(!body.create&&room===PUBLIC_ROOM)){room=PUBLIC_ROOM;await db.prepare('INSERT OR IGNORE INTO vibe_rooms (code,version,data,updated) VALUES (?,0,?,?)').bind(room,JSON.stringify({edits:{},acks:{}}),now).run();}
+  else if(body.create===true){
    let created=false;
    for(let i=0;i<8&&!created;i++){room=code();const r=await db.prepare('INSERT OR IGNORE INTO vibe_rooms (code,version,data,updated) VALUES (?,0,?,?)').bind(room,JSON.stringify({edits:{},acks:{}}),now).run();created=!!r.meta.changes;}
    if(!created)fail('Could not create a room. Please try again.',503);
   }else if(!/^[A-Z2-9]{6}$/.test(room))fail('Enter the six-character room code.');
   const row=await roomRow(db,room);if(!row)fail('That room code was not found. Check the code or create a room.',404);
   const id=uid(),token=uid()+uid(),name=safeName(body.name),state={...W.destinations.spawn,selected:0};
-  const r=await db.prepare('INSERT INTO vibe_players (id,token_hash,room,name,state,seen) SELECT ?,?,?,?,?,? WHERE (SELECT count(*) FROM vibe_players WHERE room = ? AND seen > ?) < ?').bind(id,await hash(token),room,name,JSON.stringify(state),now,room,now-PRESENT_MS,CAPACITY).run();
+  const r=await db.prepare('INSERT INTO vibe_players (id,token_hash,room,name,state,seen) SELECT ?,?,?,?,?,? WHERE ? = ? OR (SELECT count(*) FROM vibe_players WHERE room = ? AND seen > ?) < ?').bind(id,await hash(token),room,name,JSON.stringify(state),now,room,PUBLIC_ROOM,room,now-PRESENT_MS,CAPACITY).run();
   if(!r.meta.changes)fail('This room has 16 players. Create another room or try again later.',409);
-  return json({session:{id,token,room,name},...snapshot(row,await activePlayers(db,room,now),id)});
+  return json({session:{id,token,room,name,roomType:room===PUBLIC_ROOM?'public':'private'},...snapshot(row,await activePlayers(db,room,now),id)});
  }
  const self=await authenticate(db,request);
  if(url.pathname==='/api/leave'){await db.prepare('UPDATE vibe_players SET seen = ? WHERE id = ?').bind(now-PRESENT_MS-1,self.id).run();return json({left:true});}
@@ -102,7 +103,7 @@ export async function liveCatalog(env={}){
  try{
   const r=await fetch('https://raw.githubusercontent.com/troniak/VibeGame/main/game-catalog.json',{signal:AbortSignal.timeout(3500),cf:{cacheTtl:60,cacheEverything:true}});
   if(r.ok){const c=await r.json();if(c.schema===1&&Array.isArray(c.slots)){
-   const seen=new Set();const slots=c.slots.filter(s=>Number.isInteger(s.number)&&s.number>=1&&s.number<=12&&!seen.has(s.number)&&(seen.add(s.number),true)).map(s=>({number:s.number,id:String(s.id||'game').slice(0,40),name:String(s.name||'Future game').slice(0,50),status:s.status==='ready'&&/^https:\/\//.test(s.url||'')?'ready':'future',url:/^https:\/\//.test(s.url||'')?s.url:null,description:String(s.description||'').slice(0,300)}));
+   const seen=new Set();const slots=c.slots.filter(s=>Number.isInteger(s.number)&&s.number>=1&&s.number<=24&&!seen.has(s.number)&&(seen.add(s.number),true)).map(s=>({number:s.number,id:String(s.id||'game').slice(0,40),name:String(s.name||'Future game').slice(0,50),status:s.status==='ready'&&/^https:\/\//.test(s.url||'')?'ready':'future',url:/^https:\/\//.test(s.url||'')?s.url:null,description:String(s.description||'').slice(0,300)}));
    cachedCatalog={schema:1,slots};catalogAt=Date.now();return cachedCatalog;
   }}
  }catch{/* Keep the last valid registry, or the bundled registry, during GitHub outages. */}
