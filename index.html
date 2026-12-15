@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#142e35">
+  <meta name="description" content="Your little world in the clouds. Explore, build and mine in the VibeGame lobby.">
+  <title>VibeGame · Skygarden</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <canvas id="game" tabindex="0" aria-label="VibeGame first person 3D lobby"></canvas>
+  <div id="hud">
+    <header><div class="brand"><span class="brand-icon">V</span><div>VIBEGAME<small>SKYGARDEN LOBBY</small></div></div><button id="help" class="glass">Controls <kbd>Esc</kbd></button></header>
+    <div id="location"><span>YOU ARE HERE</span><strong id="area">The arrival garden</strong><small id="coords"></small></div>
+    <div id="crosshair"></div><div id="target"></div><div id="mine-track"><i></i></div>
+    <div id="toast" role="status" aria-live="polite"></div>
+    <div id="fallback" hidden>Mouse capture unavailable. Move your pointer over the game to look, or use J/L to turn and U/O to look up/down.</div>
+    <div id="hand"><img alt="" id="held-icon"></div>
+    <footer><div id="selected-name"></div><div id="hotbar" role="toolbar" aria-label="Ten inventory slots"></div><div class="control-strip"><span><kbd>WASD</kbd> / arrows · move</span><span><kbd>E</kbd> use/place</span><span><kbd>Q</kbd> mine</span><span><kbd>I</kbd> inventory</span><span><kbd>Space</kbd> jump</span></div></footer>
+  </div>
+  <div id="menu" class="overlay">
+    <section class="menu-card">
+      <div class="eyebrow">SKY ISLANDS · CREATIVE LOBBY</div>
+      <h1>VibeGame<br><em>Sky Lobby</em></h1>
+      <p>Your new building lobby, in the style of Bedwars Recreation. Explore the islands, mine blocks, and make the world your own.</p>
+      <button id="play" class="primary">Enter the lobby <span>↵</span></button>
+      <div class="key-grid"><div><kbd>WASD</kbd><kbd>↑←↓→</kbd><span>Move around</span></div><div><b>Mouse / touchpad</b><span>Look around</span></div><div><kbd>1</kbd> … <kbd>9</kbd><kbd>0</kbd><span>Select a slot</span></div><div><kbd>E</kbd> / right-click<span>Use item / place block</span></div><div><kbd>Q</kbd> / left-click<span>Hold to mine / swing tool</span></div><div><kbd>I</kbd> / <kbd>Tab</kbd><span>Open inventory</span></div></div>
+      <div class="menu-note">Space jump · Shift sprint · Ctrl sneak · Esc pause<br>J/L turn · U/O look up/down · Scroll to switch slots<br>Your builds save on this browser. This first lobby is solo.</div>
+      <div class="menu-settings"><label>Look sensitivity <input id="sensitivity" type="range" min="1" max="10" value="4"></label><button id="reset">Reset my builds</button></div>
+      <div id="reset-confirm" hidden>Clear your saved blocks? <button id="confirm-reset">Yes, clear builds</button><button id="cancel-reset">Keep them</button></div>
+    </section>
+    <div class="scene-caption"><span>VIBEGAME · FIRST BUILD</span><b>A new sky lobby</b><small>Built for Maggie & troniak</small></div>
+  </div>
+  <div id="travel" class="overlay" hidden><section class="travel-card"><div class="eyebrow">YOUR POCKET COMPASS</div><h2>Where to?</h2><button data-travel="spawn">Arrival garden <small>The heart of the island</small></button><button data-travel="build">Builder’s terrace <small>Space to try your ideas</small></button><button data-travel="lookout">Cloud lookout <small>A view from above</small></button><button id="travel-close">Back to exploring</button></section></div>
+  <div id="inventory" class="overlay" hidden><section class="travel-card"><div class="eyebrow">CREATIVE INVENTORY · INFINITE BLOCKS</div><h2>Your hotbar</h2><div id="inventory-items"></div><p class="inventory-note">Select an item to hold it. E places blocks or uses tools. Hold Q to mine. The island foundation is protected.</p><button id="inventory-close">Back to lobby · I / Tab</button></section></div>
+  <div id="error" class="overlay" hidden><section class="travel-card"><h2>We need WebGL to play</h2><p id="error-message">Try an updated Safari, Chrome, Edge or Firefox with graphics acceleration enabled.</p></section></div>
+  <script src="game.js"></script>
+</body>
+</html>
