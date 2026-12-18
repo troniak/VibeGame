@@ -1,0 +1,15 @@
+{
+  "_readme": [
+    "HoodZone model manifest. Every AssetKey has a procedural low-poly fallback, so this file may list nothing.",
+    "To replace a model: drop a .glb or .gltf into client/public/assets/models/ and add an entry under \"models\" keyed by its AssetKey.",
+    "Keys: weapon:ranger, weapon:ferret, weapon:mule, weapon:thumper, weapon:heron, weapon:pocket, weapon:bulldog, ammo:light, ammo:medium, ammo:heavy, ammo:shells, ammo:longshot, crate, crate-open, cache, cache-open, plate, medkit, target, tree, rock.",
+    "Entry fields: url (relative to assets/), scale (number or [x,y,z]), rotation ([x,y,z] degrees), position ([x,y,z] metres), sockets ({ name: [x,y,z] }).",
+    "Weapons face -Z with the pistol grip at the origin, in metres. Sockets: muzzle (barrel tip), grip (hand), optic (sight centre), ads (camera position when aiming, on the sight line behind the optic).",
+    "Sockets may instead be empties inside the .glb named socket_muzzle, socket_grip, socket_optic, socket_ads. Missing weapon sockets are guessed from the bounding box.",
+    "Floor items have their origin at bottom-centre. The target needs meshes named part_head and part_body (renamed to part:head / part:body on load).",
+    "Example: \"models\": { \"weapon:ranger\": { \"url\": \"models/ranger.glb\", \"scale\": 1, \"rotation\": [0, 180, 0], \"sockets\": { \"muzzle\": [0, 0.085, -0.74], \"ads\": [0, 0.17, 0.16] } } }",
+    "If a model fails to load, a warning is logged and the procedural model is used."
+  ],
+  "version": 1,
+  "models": {}
+}

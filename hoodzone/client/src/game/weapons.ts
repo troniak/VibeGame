@@ -1,0 +1,475 @@
+/**
+ * Inventory (2 weapon slots, ammo, plates, medkits, HP/armor) and the weapon system:
+ * hitscan firing with spread + bloom, ADS, reload, swap, heal channels, recoil and the viewmodel.
+ */
+import * as THREE from 'three';
+import type { Island } from '../../../shared/src/island';
+import type { LootItem } from '../../../shared/src/loot';
+import { HEALTH } from '../../../shared/src/rules';
+import {
+  AMMO_CAP, AMMO_NAMES, RARITIES, STARTING_WEAPON, WEAPONS,
+  adsFovFor, damageAt, fireIntervalSeconds, magazineSize, recoilFor,
+  type AmmoType, type RarityId, type WeaponId,
+} from '../../../shared/src/weapons';
+import type { AssetManagerApi, GameEvents, HitKind, InputApi, Settings } from '../types';
+import { ShotEffects } from './effects';
+import { type Aabb, clamp, damp, DEG, rayAabb, rayHeightfield, sampleCone, strongerHit } from './math';
+import type { Player } from './player';
+import type { TargetManager } from './targets';
+import { ViewModel } from './viewmodel';
+
+export interface WeaponSlot { weapon: WeaponId; rarity: RarityId; ammoInMag: number }
+
+export const MAX_ARMOR = HEALTH.plateArmor * HEALTH.plateSlots;
+
+export function weaponName(weapon: WeaponId, rarity: RarityId): string {
+  return `${RARITIES[rarity].name} ${WEAPONS[weapon].name}`;
+}
+
+export interface GiveResult {
+  /** How much of the item was taken (1 for weapons, units for stackables). 0 = nothing taken. */
+  taken: number;
+  /** A weapon that was swapped out and should be dropped on the floor. */
+  dropped?: WeaponSlot;
+  message: string;
+}
+
+/** Everything the player carries, plus their HP and armor. */
+export class Inventory {
+  slots: [WeaponSlot | null, WeaponSlot | null] = [null, null];
+  active: 0 | 1 = 0;
+  ammo: Record<AmmoType, number> = { light: 0, medium: 0, heavy: 0, shells: 0, longshot: 0 };
+  plates = 0;
+  medkits = 0;
+  hp: number = HEALTH.maxHp;
+  armor = 0;
+  /** Bumped whenever the active weapon changes, so the weapon system can react. */
+  version = 0;
+
+  constructor() { this.reset(); }
+
+  /** Starting loadout: a Worn Pocket P9 and 45 light rounds. */
+  reset(): void {
+    const def = WEAPONS[STARTING_WEAPON];
+    this.slots = [{ weapon: STARTING_WEAPON, rarity: 'worn', ammoInMag: magazineSize(def, 'worn') }, null];
+    this.active = 0;
+    this.ammo = { light: 0, medium: 0, heavy: 0, shells: 0, longshot: 0 };
+    this.ammo[def.ammo] = 45;
+    this.plates = 0;
+    this.medkits = 0;
+    this.hp = HEALTH.maxHp;
+    this.armor = 0;
+    this.version++;
+  }
+
+  get current(): WeaponSlot | null { return this.slots[this.active]; }
+
+  select(slot: 0 | 1): boolean {
+    if (slot === this.active || !this.slots[slot]) return false;
+    this.active = slot;
+    this.version++;
+    return true;
+  }
+
+  /** Try to take a loot item. `magAmmo` carries a dropped weapon's loaded rounds. */
+  give(item: LootItem, magAmmo?: number): GiveResult {
+    switch (item.kind) {
+      case 'weapon': {
+        const def = WEAPONS[item.weapon];
+        const slot: WeaponSlot = { weapon: item.weapon, rarity: item.rarity, ammoInMag: magAmmo ?? magazineSize(def, item.rarity) };
+        const name = weaponName(item.weapon, item.rarity);
+        const empty: 0 | 1 | null = this.slots[0] === null ? 0 : this.slots[1] === null ? 1 : null;
+        if (empty !== null) {
+          this.slots[empty] = slot;
+          this.active = empty;
+          this.version++;
+          return { taken: 1, message: `Picked up ${name}` };
+        }
+        const dropped = this.slots[this.active]!;
+        this.slots[this.active] = slot;
+        this.version++;
+        return { taken: 1, dropped, message: `Swapped to ${name}` };
+      }
+      case 'ammo': {
+        const room = AMMO_CAP[item.ammo] - this.ammo[item.ammo];
+        const label = AMMO_NAMES[item.ammo].toLowerCase();
+        if (room <= 0) return { taken: 0, message: `Ammo full: ${label}` };
+        const taken = Math.min(room, item.amount);
+        this.ammo[item.ammo] += taken;
+        return { taken, message: `Picked up ${taken} ${label}${taken < item.amount ? ' (now full)' : ''}` };
+      }
+      case 'plate': {
+        const room = HEALTH.carryPlates - this.plates;
+        if (room <= 0) return { taken: 0, message: 'Inventory full: plates' };
+        const taken = Math.min(room, item.amount);
+        this.plates += taken;
+        return { taken, message: taken > 1 ? `Picked up ${taken} armor plates` : 'Picked up armor plate' };
+      }
+      case 'medkit': {
+        const room = HEALTH.carryMedkits - this.medkits;
+        if (room <= 0) return { taken: 0, message: 'Inventory full: medkits' };
+        const taken = Math.min(room, item.amount);
+        this.medkits += taken;
+        return { taken, message: taken > 1 ? `Picked up ${taken} medkits` : 'Picked up medkit' };
+      }
+    }
+  }
+}
+
+// ---------- World hit tests ----------
+
+export type WorldHitKind = 'terrain' | 'water' | 'building';
+
+const aabbCache = new WeakMap<Island, Aabb[]>();
+function buildingBoxes(island: Island): Aabb[] {
+  let boxes = aabbCache.get(island);
+  if (!boxes) {
+    boxes = island.buildings.map(b => ({
+      minX: b.x - b.w / 2, maxX: b.x + b.w / 2, minY: b.y - 2, maxY: b.y + b.h, minZ: b.z - b.d / 2, maxZ: b.z + b.d / 2,
+    }));
+    aabbCache.set(island, boxes);
+  }
+  return boxes;
+}
+
+/** Closest terrain / water / building hit along a ray (dir unit length), or null. */
+export function traceWorld(island: Island, o: THREE.Vector3, d: THREE.Vector3, maxT: number): { t: number; kind: WorldHitKind } | null {
+  let best: { t: number; kind: WorldHitKind } | null = null;
+  const terrainT = rayHeightfield(island.heightAt, o, d, maxT, { step: 1, waterLevel: 0, ceiling: 80 });
+  if (terrainT !== null) {
+    const y = o.y + d.y * terrainT;
+    const ground = island.heightAt(o.x + d.x * terrainT, o.z + d.z * terrainT);
+    best = { t: terrainT, kind: ground < 0 && y <= 0.05 ? 'water' : 'terrain' };
+  }
+  for (const box of buildingBoxes(island)) {
+    const t = rayAabb(o, d, box, best ? best.t : maxT);
+    if (t !== null && t > 0 && (!best || t < best.t)) best = { t, kind: 'building' };
+  }
+  return best;
+}
+
+// ---------- Weapon system ----------
+
+export interface ChannelState { kind: 'plate' | 'medkit'; label: string; time: number; total: number }
+
+export interface WeaponSystemOptions {
+  scene: THREE.Scene;
+  camera: THREE.PerspectiveCamera;
+  island: Island;
+  assets: AssetManagerApi;
+  events: GameEvents;
+  inventory: Inventory;
+  targets: TargetManager;
+  settings: Settings;
+}
+
+const BLOOM_DECAY = 4;      // degrees per second
+const BLOOM_MAX = 8;
+const ADS_SPEED = 1 / 0.18; // full ADS transition in ~0.18 s
+const SWAP_LOCK = 0.28;
+
+export class WeaponSystem {
+  readonly viewmodel: ViewModel;
+  private readonly effects: ShotEffects;
+  private settings: Settings;
+
+  /** Whether the aim button is held and ADS is allowed. */
+  ads = false;
+  /** 0..1 eased ADS blend (drives FOV and pose). */
+  adsT = 0;
+  bloom = 0;
+  /** Seconds until the next shot is allowed. */
+  private cooldown = 0;
+  /** Time left in the current reload, or null. */
+  private reloadLeft: number | null = null;
+  private reloadTotal = 1;
+  channel: ChannelState | null = null;
+  private swapLock = 0;
+  private lastShot = 99;
+  private recoilDebt = 0;
+  private wheelCooldown = 0;
+  private dryToastCooldown = 0;
+  /** Semi/pump/bolt: a click slightly before the weapon is ready still fires when it is. */
+  private triggerBuffer = 0;
+  private seenVersion = -1;
+  private lastLook = { dx: 0, dy: 0 };
+
+  private readonly origin = new THREE.Vector3();
+  private readonly fwd = new THREE.Vector3();
+  private readonly dir = new THREE.Vector3();
+  private readonly end = new THREE.Vector3();
+  private readonly muzzle = new THREE.Vector3();
+
+  constructor(private readonly o: WeaponSystemOptions) {
+    this.settings = o.settings;
+    this.viewmodel = new ViewModel(o.camera, o.assets);
+    this.effects = new ShotEffects(o.scene);
+    this.syncWeapon();
+  }
+
+  applySettings(s: Settings): void { this.settings = s; }
+
+  private get inv(): Inventory { return this.o.inventory; }
+
+  get reloading(): boolean { return this.reloadLeft !== null; }
+  get reloadProgress(): number | null { return this.reloadLeft === null ? null : clamp(1 - this.reloadLeft / this.reloadTotal, 0, 1); }
+
+  /** Current cone half-angle in degrees (for the crosshair and for firing). */
+  spread(player: Player): number {
+    const slot = this.inv.current;
+    if (!slot) return 0;
+    const def = WEAPONS[slot.weapon];
+    const base = def.hipSpread + (def.adsSpread - def.hipSpread) * this.adsT;
+    let cone = base + this.bloom * (1 - 0.4 * this.adsT);
+    if (player.movingFast) cone *= 1.3;
+    if (player.crouching && player.grounded) cone *= 0.85;
+    return cone;
+  }
+
+  /** Target camera FOV for this frame. */
+  targetFov(): number {
+    const slot = this.inv.current;
+    const hip = this.settings.fov;
+    if (!slot) return hip;
+    const ads = adsFovFor(WEAPONS[slot.weapon], slot.rarity);
+    return hip + (ads - hip) * this.adsT;
+  }
+
+  /** Full reset (respawn). */
+  reset(): void {
+    this.reloadLeft = null;
+    this.channel = null;
+    this.cooldown = 0;
+    this.bloom = 0;
+    this.ads = false;
+    this.adsT = 0;
+    this.recoilDebt = 0;
+    this.seenVersion = -1;
+    this.syncWeapon();
+  }
+
+  cancelChannel(): void { this.channel = null; }
+
+  /** Pick up inventory changes (pickups, swaps) and rebuild the viewmodel when the active weapon changed. */
+  private syncWeapon(): void {
+    if (this.seenVersion === this.inv.version) return;
+    this.seenVersion = this.inv.version;
+    const slot = this.inv.current;
+    this.reloadLeft = null;
+    this.swapLock = SWAP_LOCK;
+    this.cooldown = Math.max(this.cooldown, 0);
+    this.viewmodel.setWeapon(slot ? slot.weapon : null);
+  }
+
+  /** Simulation step: input → firing, reload, swap, channels. */
+  update(dt: number, input: InputApi, player: Player, look: { dx: number; dy: number }): void {
+    this.lastLook = look;
+    this.syncWeapon();
+    this.cooldown = Math.max(0, this.cooldown - dt);
+    this.swapLock = Math.max(0, this.swapLock - dt);
+    this.wheelCooldown = Math.max(0, this.wheelCooldown - dt);
+    this.dryToastCooldown = Math.max(0, this.dryToastCooldown - dt);
+    this.lastShot += dt;
+    this.triggerBuffer = input.pressed('Mouse0') ? 0.2 : Math.max(0, this.triggerBuffer - dt);
+    this.bloom = Math.max(0, this.bloom - BLOOM_DECAY * dt);
+
+    // --- Slot selection ---
+    let wantSlot: 0 | 1 | null = null;
+    if (input.pressed('Digit1')) wantSlot = 0;
+    if (input.pressed('Digit2')) wantSlot = 1;
+    if (input.pressed('KeyQ')) wantSlot = this.inv.active === 0 ? 1 : 0;
+    const wheel = input.consumeWheel();
+    if (Math.abs(wheel) > 0 && this.wheelCooldown <= 0) {
+      wantSlot = this.inv.active === 0 ? 1 : 0;
+      this.wheelCooldown = 0.15;
+    }
+    if (wantSlot !== null && this.inv.select(wantSlot)) {
+      this.channel = null;
+      this.syncWeapon();
+    }
+
+    const slot = this.inv.current;
+    const def = slot ? WEAPONS[slot.weapon] : null;
+
+    // --- Reload progress ---
+    if (this.reloadLeft !== null && slot && def) {
+      this.reloadLeft -= dt;
+      if (this.reloadLeft <= 0) {
+        const need = magazineSize(def, slot.rarity) - slot.ammoInMag;
+        const take = Math.min(need, this.inv.ammo[def.ammo]);
+        slot.ammoInMag += take;
+        this.inv.ammo[def.ammo] -= take;
+        this.reloadLeft = null;
+      }
+    }
+
+    // --- Heal channels ---
+    this.updateChannel(dt, input);
+
+    // --- ADS ---
+    this.ads = !!slot && input.down('Mouse2') && !this.reloading && !player.sprinting && !player.vaulting;
+    this.adsT = clamp(this.adsT + (this.ads ? 1 : -1) * ADS_SPEED * dt, 0, 1);
+
+    // --- Reload key ---
+    if (input.pressed('KeyR')) this.startReload();
+
+    // --- Fire ---
+    if (slot && def && !player.vaulting) {
+      const trigger = def.mode === 'auto' ? input.down('Mouse0') : this.triggerBuffer > 0;
+      if (trigger && this.cooldown <= 0 && this.swapLock <= 0 && !this.reloading) {
+        this.triggerBuffer = 0;
+        if (slot.ammoInMag > 0) {
+          this.fire(player);
+        } else if (input.pressed('Mouse0')) {
+          if (!this.startReload() && this.dryToastCooldown <= 0) {
+            this.o.events.onToast(`Out of ${AMMO_NAMES[def.ammo].toLowerCase()}`);
+            this.dryToastCooldown = 1.5;
+          }
+        }
+      }
+      // Auto-reload when the magazine runs dry.
+      if (slot.ammoInMag === 0 && !this.reloading && this.cooldown <= 0 && this.inv.ammo[def.ammo] > 0) this.startReload();
+    }
+
+    // --- Recoil recovery: pull the view back down part of the way once the trigger is released ---
+    if (this.recoilDebt > 0 && this.lastShot > 0.08) {
+      const step = Math.min(this.recoilDebt, Math.max(3, this.recoilDebt * 8) * dt);
+      this.recoilDebt -= step;
+      player.addLook(-step, 0);
+    }
+  }
+
+  /** Start a reload if possible. Returns true if a reload started (or is running). */
+  private startReload(): boolean {
+    const slot = this.inv.current;
+    if (!slot) return false;
+    if (this.reloading) return true;
+    const def = WEAPONS[slot.weapon];
+    if (slot.ammoInMag >= magazineSize(def, slot.rarity) || this.inv.ammo[def.ammo] <= 0) return false;
+    this.channel = null;
+    this.reloadTotal = def.reloadSeconds;
+    this.reloadLeft = def.reloadSeconds;
+    return true;
+  }
+
+  private updateChannel(dt: number, input: InputApi): void {
+    const inv = this.inv;
+    const wantPlate = input.pressed('KeyX') || input.pressed('Digit4');
+    const wantMed = input.pressed('KeyH') || input.pressed('Digit5');
+    if (wantPlate && this.channel?.kind !== 'plate') {
+      if (inv.plates <= 0) this.o.events.onToast('No armor plates');
+      else if (inv.armor >= MAX_ARMOR) this.o.events.onToast('Armor is full');
+      else this.beginChannel('plate');
+    } else if (wantMed && this.channel?.kind !== 'medkit') {
+      if (inv.medkits <= 0) this.o.events.onToast('No medkits');
+      else if (inv.hp >= HEALTH.maxHp) this.o.events.onToast('Health is full');
+      else this.beginChannel('medkit');
+    }
+
+    const ch = this.channel;
+    if (!ch) return;
+    ch.time += dt;
+    if (ch.time < ch.total) return;
+    if (ch.kind === 'plate') {
+      inv.plates--;
+      inv.armor = Math.min(MAX_ARMOR, inv.armor + HEALTH.plateArmor);
+      // Keep plating while the key is held and there is room and stock.
+      const held = input.down('KeyX') || input.down('Digit4');
+      this.channel = null;
+      if (held && inv.plates > 0 && inv.armor < MAX_ARMOR) this.beginChannel('plate');
+    } else {
+      inv.medkits--;
+      inv.hp = HEALTH.maxHp;
+      this.channel = null;
+    }
+  }
+
+  private beginChannel(kind: 'plate' | 'medkit'): void {
+    this.reloadLeft = null;
+    this.channel = kind === 'plate'
+      ? { kind, label: 'Applying plate', time: 0, total: HEALTH.plateSeconds }
+      : { kind, label: 'Using medkit', time: 0, total: HEALTH.medkitSeconds };
+  }
+
+  private fire(player: Player): void {
+    const slot = this.inv.current!;
+    const def = WEAPONS[slot.weapon];
+    const { camera, island, targets, events } = this.o;
+    this.channel = null;
+    slot.ammoInMag--;
+    this.cooldown = fireIntervalSeconds(def);
+    this.lastShot = 0;
+
+    const cone = this.spread(player) * DEG;
+    camera.updateMatrixWorld(true);
+    camera.getWorldPosition(this.origin);
+    player.forward(this.fwd);
+    this.viewmodel.muzzleWorld(this.muzzle, camera);
+
+    let best: HitKind | null = null;
+    let tracers = def.pellets > 1 ? 3 : 1;
+    for (let i = 0; i < def.pellets; i++) {
+      const s = sampleCone(this.fwd, cone, Math.random(), Math.random());
+      this.dir.set(s.x, s.y, s.z).normalize();
+      const world = traceWorld(island, this.origin, this.dir, def.maxRange);
+      const reach = world ? world.t : def.maxRange;
+      const hit = targets.raycast(this.origin, this.dir, reach);
+      if (hit) {
+        const dmg = damageAt(def, slot.rarity, hit.distance, hit.head);
+        if (dmg > 0) {
+          const kind = targets.damage(hit.dummy, dmg, hit.head);
+          best = strongerHit(best, kind);
+          this.effects.impact(hit.point, kind === 'armor' || kind === 'armor-break' ? 0x7fc8ff : 0xffd37a, 0.3);
+        }
+        this.end.copy(hit.point);
+      } else if (world) {
+        this.end.copy(this.origin).addScaledVector(this.dir, world.t);
+        this.effects.impact(this.end, world.kind === 'water' ? 0xd8ecf5 : world.kind === 'building' ? 0xb9b4aa : 0xb8a888, world.kind === 'water' ? 0.7 : 0.45);
+      } else {
+        this.end.copy(this.origin).addScaledVector(this.dir, def.maxRange);
+      }
+      if (tracers-- > 0) this.effects.tracer(this.muzzle, this.end);
+    }
+    if (best) events.onHit(best);
+
+    // Bloom and recoil.
+    this.bloom = Math.min(BLOOM_MAX, this.bloom + def.bloomPerShot);
+    const kick = recoilFor(def, slot.rarity) * (1 - 0.25 * this.adsT);
+    const yawKick = (Math.random() - 0.5) * kick * 0.5;
+    player.addLook(kick, yawKick);
+    this.recoilDebt += kick * 0.6;
+    this.viewmodel.fire(kick);
+  }
+
+  /** Visual step (also runs while paused): FOV, viewmodel pose, effects. */
+  render(dt: number, player: Player): void {
+    const camera = this.o.camera;
+    const fov = this.targetFov();
+    const next = damp(camera.fov, fov, 18, dt);
+    if (Math.abs(next - camera.fov) > 0.001) {
+      camera.fov = Math.abs(next - fov) < 0.01 ? fov : next;
+      camera.updateProjectionMatrix();
+    }
+
+    const slot = this.inv.current;
+    const def = slot ? WEAPONS[slot.weapon] : null;
+    let cycle: number | null = null;
+    if (def && (def.mode === 'pump' || def.mode === 'bolt') && this.cooldown > 0) {
+      cycle = 1 - this.cooldown / fireIntervalSeconds(def);
+      if (cycle < 0.15) cycle = null; // let the kick read first
+    }
+    this.viewmodel.update(dt, {
+      adsT: this.adsT,
+      reload: this.reloadProgress,
+      cycle,
+      speed: player.speed,
+      grounded: player.grounded,
+      sprinting: player.sprinting,
+      crouching: player.crouching,
+      lookDx: this.lastLook.dx,
+      lookDy: this.lastLook.dy,
+    });
+    this.lastLook = { dx: 0, dy: 0 };
+    this.effects.update(dt);
+  }
+}
