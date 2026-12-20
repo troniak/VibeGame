@@ -127,9 +127,14 @@ export function fireIntervalSeconds(weapon: WeaponDef): number {
   return 60 / weapon.rpm;
 }
 
-/** Damage for one bullet/pellet at a distance, including rarity bonus, falloff and headshots. */
+/**
+ * Damage for one bullet/pellet at a distance, including rarity bonus, falloff and headshots.
+ * Damage scales linearly from 100% at falloffStart to minDamageScale at exactly maxRange, then drops
+ * to 0 beyond maxRange (a hard cutoff, e.g. Ranger: 70% at 300 m, 0 at 300.01 m).
+ * A non-finite distance (NaN/Infinity) deals 0. Negative distances are treated as point-blank.
+ */
 export function damageAt(weapon: WeaponDef, rarity: RarityId, distance: number, headshot = false): number {
-  if (distance > weapon.maxRange) return 0;
+  if (!Number.isFinite(distance) || distance > weapon.maxRange) return 0;
   let scale = 1;
   if (distance > weapon.falloffStart) {
     const t = (distance - weapon.falloffStart) / Math.max(1, weapon.maxRange - weapon.falloffStart);

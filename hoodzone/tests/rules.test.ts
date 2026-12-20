@@ -98,3 +98,21 @@ describe('HEALTH', () => {
     expect(HEALTH.maxHp).toBe(100);
   });
 });
+
+describe('storm totals (pinned)', () => {
+  it.each([
+    ['relaxed', 1357.5], ['normal', 905], ['fast', 633.5], ['blitz', 407.25],
+  ] as [StormSpeed, number][])('%s totals %d s', (speed, seconds) => {
+    expect(stormDurationSeconds(speed)).toBeCloseTo(seconds, 6);
+  });
+
+  it('every circle: radius non-increasing, hold and shrink positive', () => {
+    let prev = 1;
+    for (const c of STORM_CIRCLES) {
+      expect(c.radiusFraction).toBeLessThanOrEqual(prev);
+      expect(c.hold).toBeGreaterThan(0);
+      expect(c.shrink).toBeGreaterThan(0);
+      prev = c.radiusFraction;
+    }
+  });
+});

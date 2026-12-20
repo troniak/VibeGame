@@ -1,7 +1,8 @@
 /** Deterministic loot placement and rarity rolls for Kestrel Isle. */
 import type { Island } from './island';
+import { dcos, dsin } from './detmath';
 import { createRng } from './rng';
-import { AMMO_BOX, RARITY_IDS, WEAPONS, WEAPON_IDS, type AmmoType, type RarityId, type WeaponId } from './weapons';
+import { AMMO_BOX, AMMO_NAMES, RARITY_IDS, WEAPONS, WEAPON_IDS, type AmmoType, type RarityId, type WeaponId } from './weapons';
 
 export type LootItem =
   | { kind: 'weapon'; weapon: WeaponId; rarity: RarityId }
@@ -69,7 +70,7 @@ export function generateLoot(island: Island): LootLayout {
     const table = (`floor${poi.lootTier}`) as 'floor0' | 'floor1' | 'floor2';
     const ring = (min: number) => {
       const a = r() * Math.PI * 2, d = min + Math.sqrt(r()) * (poi.radius * 0.95 - min);
-      return { x: poi.x + Math.cos(a) * d, z: poi.z + Math.sin(a) * d };
+      return { x: poi.x + dcos(a) * d, z: poi.z + dsin(a) * d };
     };
     const insideBuilding = (x: number, z: number) => island.buildings.some(b => Math.abs(x - b.x) < b.w / 2 + 1 && Math.abs(z - b.z) < b.d / 2 + 1);
     const spot = () => { for (let i = 0; i < 20; i++) { const s = ring(4); if (!insideBuilding(s.x, s.z) && island.isLand(s.x, s.z)) return s; } return null; };
@@ -103,7 +104,11 @@ export function generateLoot(island: Island): LootLayout {
 export function describeItem(item: LootItem): string {
   switch (item.kind) {
     case 'weapon': return `${item.rarity[0].toUpperCase()}${item.rarity.slice(1)} ${WEAPONS[item.weapon].name}`;
-    case 'ammo': return `${item.amount} ${item.ammo} rounds`;
+    case 'ammo': {
+      // AMMO_NAMES are plural ("Shells", "Light rounds"); drop the trailing "s" for a single round.
+      const name = AMMO_NAMES[item.ammo].toLowerCase();
+      return `${item.amount} ${item.amount === 1 ? name.replace(/s$/, '') : name}`;
+    }
     case 'plate': return item.amount > 1 ? `${item.amount} armor plates` : 'Armor plate';
     case 'medkit': return item.amount > 1 ? `${item.amount} medkits` : 'Medkit';
   }

@@ -21,6 +21,17 @@ describe('rayAabb', () => {
   it('ignores boxes behind the ray', () => {
     expect(rayAabb({ x: 0, y: 1, z: 10 }, { x: 0, y: 0, z: 1 }, box)).toBeNull();
   });
+  it('hits along each axis and diagonally', () => {
+    expect(rayAabb({ x: -5, y: 1, z: 0 }, { x: 1, y: 0, z: 0 }, box)).toBeCloseTo(4);
+    expect(rayAabb({ x: 0, y: 10, z: 0 }, { x: 0, y: -1, z: 0 }, box)).toBeCloseTo(8);
+    const s = Math.SQRT1_2;
+    expect(rayAabb({ x: -3, y: 1, z: -3 }, { x: s, y: 0, z: s }, box)).toBeCloseTo(2 * Math.SQRT2);
+    // Grazes past the corner.
+    expect(rayAabb({ x: -3, y: 1, z: 0 }, { x: s, y: 0, z: s }, box)).toBeNull();
+  });
+  it('misses when parallel to a slab and outside it', () => {
+    expect(rayAabb({ x: 0, y: 5, z: 10 }, { x: 0, y: 0, z: -1 }, box)).toBeNull();
+  });
 });
 
 describe('sampleCone', () => {

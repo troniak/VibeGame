@@ -23,7 +23,7 @@ export interface StormCircle {
   damagePerSecond: number;
 }
 
-/** Eight circles; Normal speed totals roughly 17 minutes. */
+/** Eight circles; Normal speed totals 905 s (about 15 minutes). */
 export const STORM_CIRCLES: StormCircle[] = [
   { hold: 120, shrink: 90, radiusFraction: 0.72, damagePerSecond: 1 },
   { hold: 90, shrink: 75, radiusFraction: 0.5, damagePerSecond: 2 },
@@ -42,15 +42,23 @@ export const STORM_SPEED_SCALE: Record<StormSpeed, number> = {
   blitz: 0.45,
 };
 
+/** Speed scale, falling back to Normal for an unknown speed (e.g. a bad value from saved settings). */
+function speedScale(speed: StormSpeed): number {
+  return Object.prototype.hasOwnProperty.call(STORM_SPEED_SCALE, speed) ? STORM_SPEED_SCALE[speed] : STORM_SPEED_SCALE.normal;
+}
+
 export function stormDurationSeconds(speed: StormSpeed): number {
-  const s = STORM_SPEED_SCALE[speed];
+  const s = speedScale(speed);
   return STORM_CIRCLES.reduce((t, c) => t + (c.hold + c.shrink) * s, 0);
 }
 
-/** Returns which circle is active and the current safe radius fraction at a time since match start. */
+/**
+ * Returns which circle is active and the current safe radius fraction at a time since match start.
+ * Non-finite or negative times are treated as 0 (match start); unknown speeds fall back to Normal.
+ */
 export function stormStateAt(seconds: number, speed: StormSpeed): { circle: number; closing: boolean; radiusFraction: number } {
-  const s = STORM_SPEED_SCALE[speed];
-  let t = seconds, prev = 1;
+  const s = speedScale(speed);
+  let t = Number.isFinite(seconds) && seconds > 0 ? seconds : 0, prev = 1;
   for (let i = 0; i < STORM_CIRCLES.length; i++) {
     const c = STORM_CIRCLES[i];
     const hold = c.hold * s, shrink = c.shrink * s;
