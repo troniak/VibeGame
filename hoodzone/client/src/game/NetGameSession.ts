@@ -7,6 +7,7 @@
  *  - shows local-only feedback (viewmodel kick, muzzle flash, predicted tracers) the moment you fire.
  */
 import * as THREE from 'three';
+import { buildPropColliders } from '../../../shared/src/colliders';
 import type { Island } from '../../../shared/src/island';
 import type { LootLayout } from '../../../shared/src/loot';
 import {
@@ -137,7 +138,8 @@ export class NetGameSession implements GameSessionApi {
     camera.updateProjectionMatrix();
     for (const p of start.players) { this.names.set(p.id, p.name); this.teams.set(p.id, p.team); this.lifeById.set(p.id, 'alive'); }
 
-    this.predictor = new Predictor(island);
+    // Same prop set as the server's Match (all trees, every crate/cache), so prediction agrees with it.
+    this.predictor = new Predictor(island, undefined, buildPropColliders(island, loot.containers));
     this.loot = new LootManager(scene, assets, island, loot);
     this.remotes = new RemotePlayers(scene, assets, start.team);
     this.viewmodel = new ViewModel(camera, assets);

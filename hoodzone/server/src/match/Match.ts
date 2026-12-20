@@ -14,6 +14,7 @@ import {
   type Vec3, type Vitals,
 } from '../../../shared/src/protocol';
 import { createMoveState, eyePosition, stepMove } from '../../../shared/src/movement';
+import { buildPropColliders, type PropColliders } from '../../../shared/src/colliders';
 import { HEALTH } from '../../../shared/src/rules';
 import {
   HitboxHistory, clampViewTick, currentSpread, raycastHitboxes, raycastWorld, shotDirections,
@@ -110,6 +111,8 @@ export class Match implements MatchApi {
   readonly id: string;
   readonly island: Island;
   readonly loot: LootState;
+  /** Trees, rocks and crates: block movement and shots exactly as client prediction / practice see them. */
+  readonly props: PropColliders;
   readonly config: LobbyConfig;
   private readonly seed: number;
   private readonly clock: Clock;
@@ -145,6 +148,8 @@ export class Match implements MatchApi {
     const layout = generateLoot(this.island);
     this.initialLootCount = layout.floor.length;
     this.loot = new LootState(this.island, layout);
+    // Every tree WorldView can show (high quality), so a player never passes through a visible trunk.
+    this.props = buildPropColliders(this.island, layout.containers);
     this.stormPlan = planStorm(this.island, opts.seed, opts.config.stormSpeed);
     this.storm = stormAt(this.stormPlan, 0);
     this.specs = opts.players.map(p => ({ ...p }));
@@ -396,7 +401,7 @@ export class Match implements MatchApi {
     const opts: MoveOptions = downed
       ? { ads: false, speedScale: DOWNED_SPEED_SCALE, canSprint: false }
       : { ads: held(BTN.ads), speedScale: channelling ? CHANNEL_SPEED : 1, canSprint: !channelling };
-    const { fallDamage } = stepMove(this.island, p.move, input, opts);
+    const { fallDamage } = stepMove(this.island, p.move, input, opts, this.props);
     if (fallDamage > 0 && v.life === 'alive') {
       const kind = stormTick(v, fallDamage, 1, this.canBeDowned(p));
       if (kind === 'down') this.onDowned(p, null, null, 'fall');

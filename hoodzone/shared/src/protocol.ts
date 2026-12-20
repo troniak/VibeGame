@@ -126,6 +126,10 @@ export interface MoveState {
   eyeHeight: number;
   airTime: number;
   peakY: number;
+  /** Feet height when last on the ground: a mid-air mantle reaches at most VAULT_MAX above it. */
+  takeoffY: number;
+  /** Seconds a released jump still counts for a mid-air mantle (JUMP_BUFFER after release, else 0). */
+  jumpBuffer: number;
   vault: { t: number; fromX: number; fromY: number; fromZ: number; toX: number; toY: number; toZ: number } | null;
 }
 export interface MoveOptions {
@@ -137,7 +141,7 @@ export interface MoveOptions {
 /*
  * movement.ts exports:
  *   createMoveState(island: Island, x: number, z: number, yaw?: number): MoveState
- *   stepMove(island: Island, s: MoveState, input: PlayerInput, opts: MoveOptions): { fallDamage: number }
+ *   stepMove(island: Island, s: MoveState, input: PlayerInput, opts: MoveOptions, props?: PropColliders | null): { fallDamage: number }
  *       mutates s; deterministic for the same inputs; uses input.dt, input.yaw/pitch, buttons.
  *   eyePosition(s: MoveState): Vec3
  *   PLAYER_RADIUS, STAND_HEIGHT, CROUCH_HEIGHT constants.

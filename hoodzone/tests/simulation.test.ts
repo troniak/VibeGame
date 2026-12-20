@@ -108,6 +108,8 @@ function runMatch(config: LobbyConfig, botCount: number, seed: number, opts: Run
   const limitTicks = Math.ceil((stormSeconds + 120) * TICK_RATE);
   let result: MatchResult | null = null;
   const events: MatchEvent[] = [];
+  /** Victim id -> tick of the elimination. */
+  const killTick = new Map<string, number>();
   let maxStepMs = 0, totalStepMs = 0;
   for (let i = 0; i < limitTicks && !match.finished; i++) {
     now += 1000 / TICK_RATE;
@@ -121,6 +123,7 @@ function runMatch(config: LobbyConfig, botCount: number, seed: number, opts: Run
         for (const v of [e.x, e.y, e.z, e.yaw, e.pitch]) if (!Number.isFinite(v) && !nanSeen) nanSeen = `entity ${e.id}`;
       }
       events.push(...snap.events);
+      for (const e of snap.events) if (e.type === 'kill' && !killTick.has(e.victim)) killTick.set(e.victim, match.tick);
     }
     if (out.results) result = out.results.find(r => r.playerId === OBSERVER)?.result ?? null;
   }
@@ -131,7 +134,7 @@ function runMatch(config: LobbyConfig, botCount: number, seed: number, opts: Run
   const all = [...stats.values()];
   const worstStuck = all.reduce((a, b) => (b.maxStuck > a.maxStuck ? b : a), all[0]);
   return {
-    match, result, kills, downs, revives, stats, teamOf, nanSeen, stormSeconds,
+    match, result, kills, downs, revives, stats, teamOf, nanSeen, stormSeconds, killTick,
     seconds: match.tick / TICK_RATE,
     avgStepMs: totalStepMs / Math.max(1, match.tick), maxStepMs,
     worstStuck,
@@ -155,11 +158,15 @@ function expectSoundFinish(r: Run, botCount: number, perTeam: number) {
   expect(winners.length).toBeLessThanOrEqual(perTeam);
   expect(winners).not.toContain(OBSERVER);
   expect(new Set(winners.map(w => r.teamOf.get(w))).size).toBe(1);
-  // Everyone else is eliminated exactly once; at least one winner survived (a Duos partner may have fallen).
+  // Everyone else is eliminated exactly once; at least one winner survived (a Duos partner may have fallen),
+  // unless the last teams were all wiped in the same final tick (e.g. by the closed storm): then the team
+  // eliminated last that tick wins.
   const victims = r.kills.map(k => k.victim);
   expect(new Set(victims).size).toBe(victims.length);
   const winTeam = r.teamOf.get(winners[0]);
-  expect(winners.some(w => !victims.includes(w))).toBe(true);
+  const survivor = winners.some(w => !victims.includes(w));
+  const finalTickWipe = winners.every(w => r.killTick.get(w) === r.match.tick);
+  expect(survivor || finalTickWipe).toBe(true);
   const losers = [...r.teamOf.keys()].filter(id => id !== OBSERVER && r.teamOf.get(id) !== winTeam);
   for (const id of losers) expect(victims).toContain(id);
   expect(r.stats.size).toBe(botCount);

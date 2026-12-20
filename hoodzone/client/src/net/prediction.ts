@@ -4,6 +4,7 @@
  * the state resets to the server's and the un-acked inputs are replayed. The visible jump is kept
  * in renderOffset and decays over ~100 ms (or snaps past HARD_SNAP_DISTANCE).
  */
+import type { PropColliders } from '../../../shared/src/colliders';
 import type { Island } from '../../../shared/src/island';
 import { createMoveState, stepMove } from '../../../shared/src/movement';
 import type { MoveOptions, MoveState, PlayerInput, SelfSnap, Vec3 } from '../../../shared/src/protocol';
@@ -34,7 +35,8 @@ export class Predictor {
   private pending: Pending[] = [];
   private opts: MoveOptions = { ...DEFAULT_MOVE_OPTIONS };
 
-  constructor(private readonly island: Island, initial?: MoveState) {
+  /** `props` must be the same collider set the server uses (buildPropColliders(island, loot.containers)). */
+  constructor(private readonly island: Island, initial?: MoveState, private readonly props: PropColliders | null = null) {
     this.state = initial ? copyMoveState({} as MoveState, initial) : createMoveState(island, 0, 0);
   }
 
@@ -54,7 +56,7 @@ export class Predictor {
   createInput(partial: Omit<PlayerInput, 'seq'>, opts: MoveOptions = this.opts): PlayerInput {
     const input: PlayerInput = { ...partial, seq: ++this.seq };
     const o = { ...opts };
-    stepMove(this.island, this.state, input, o);
+    stepMove(this.island, this.state, input, o, this.props);
     this.pending.push({ input, opts: o });
     if (this.pending.length > MAX_PENDING_INPUTS) this.pending.splice(0, this.pending.length - MAX_PENDING_INPUTS);
     return input;
@@ -76,7 +78,7 @@ export class Predictor {
     const vz = this.state.z + this.renderOffset.z;
 
     copyMoveState(this.state, self.move);
-    for (const p of this.pending) stepMove(this.island, this.state, p.input, p.opts);
+    for (const p of this.pending) stepMove(this.island, this.state, p.input, p.opts, this.props);
 
     const ox = vx - this.state.x, oy = vy - this.state.y, oz = vz - this.state.z;
     const dist = Math.hypot(ox, oy, oz);
