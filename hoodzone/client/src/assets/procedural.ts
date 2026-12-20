@@ -12,6 +12,9 @@
  *  - The training target has its origin at its feet and contains Meshes named `part:head`,
  *    `part:body` (may be several meshes with that name) and `part:base` (the stand).
  *  - Parts that share a material are merged into one mesh to keep draw calls low.
+ *  - Arms: two groups, `arm_right` (hand at a weapon's grip socket) and `arm_left` (hand at its
+ *    support socket), forearms running back toward the camera (+Z).
+ *  - The operator fallback is the static training dummy (no skeleton, no clips).
  */
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -148,9 +151,10 @@ function ironSights(b: PartBuilder, y: number, frontZ: number, rearZ: number): S
   return { y: y + 0.017, z: rearZ };
 }
 
-function finishWeapon(b: PartBuilder, id: WeaponId, muzzle: V3, sight: SightSpec, eyeBack: number): THREE.Group {
+function finishWeapon(b: PartBuilder, id: WeaponId, muzzle: V3, sight: SightSpec, eyeBack: number, support: V3): THREE.Group {
   b.socket('muzzle', muzzle)
     .socket('grip', [0, 0, 0])
+    .socket('support', support)
     .socket('optic', [0, sight.y, sight.z])
     .socket('ads', [0, sight.y, sight.z + eyeBack]);
   const g = b.build(`weapon:${id}`);
@@ -180,7 +184,7 @@ function buildRifle(): THREE.Group {
   b.add(box(0.05, 0.13, 0.02), flatMaterial(C.black), [0, 0.05, 0.385]); // butt pad
   b.add(box(0.012, 0.035, 0.04), metal, [0, 0.03, -0.02]); // trigger guard
   const sight = redDot(b, 0.145, -0.04);
-  return finishWeapon(b, 'ranger', [0, 0.085, -0.74], sight, 0.2);
+  return finishWeapon(b, 'ranger', [0, 0.085, -0.74], sight, 0.2, [0, 0.06, -0.36]);
 }
 
 function buildSmg(): THREE.Group {
@@ -198,7 +202,7 @@ function buildSmg(): THREE.Group {
   b.add(box(0.012, 0.012, 0.2), steel, [-0.02, 0.06, 0.14]);
   b.add(box(0.05, 0.07, 0.012), steel, [0, 0.04, 0.245]);
   const sight = redDot(b, 0.113, -0.08);
-  return finishWeapon(b, 'ferret', [0, 0.075, -0.35], sight, 0.2);
+  return finishWeapon(b, 'ferret', [0, 0.075, -0.35], sight, 0.2, [0, -0.005, -0.22]);
 }
 
 function buildMarksman(): THREE.Group {
@@ -220,7 +224,7 @@ function buildMarksman(): THREE.Group {
   b.add(box(0.02, 0.04, 0.02), sm, [0, 0.12, -0.12]);
   b.add(box(0.02, 0.04, 0.02), sm, [0, 0.12, 0.0]);
   b.add(cylZ(0.021, 0.003, 10), flatMaterial(C.glass, 0.1, 0.2, 0x113344), [0, 0.15, -0.215]);
-  return finishWeapon(b, 'mule', [0, 0.08, -0.88], { y: 0.15, z: 0.04 }, 0.12);
+  return finishWeapon(b, 'mule', [0, 0.08, -0.88], { y: 0.15, z: 0.04 }, 0.12, [0, 0.04, -0.36]);
 }
 
 function buildShotgun(): THREE.Group {
@@ -237,7 +241,7 @@ function buildShotgun(): THREE.Group {
   b.add(box(0.012, 0.035, 0.04), metal, [0, 0.025, -0.02]);
   b.add(box(0.008, 0.008, 0.008), flatMaterial(0xd8c070, 0.3, 0.8), [0, 0.117, -0.69]); // bead
   const sight = { y: 0.122, z: 0.04 };
-  return finishWeapon(b, 'thumper', [0, 0.095, -0.71], sight, 0.18);
+  return finishWeapon(b, 'thumper', [0, 0.095, -0.71], sight, 0.18, [0, 0.03, -0.38]);
 }
 
 function buildSniper(): THREE.Group {
@@ -265,7 +269,7 @@ function buildSniper(): THREE.Group {
   b.add(box(0.022, 0.05, 0.025), sm, [0, 0.12, -0.15]);
   b.add(box(0.022, 0.05, 0.025), sm, [0, 0.12, 0.02]);
   b.add(cylZ(0.033, 0.003, 12), flatMaterial(C.glass, 0.1, 0.2, 0x113344), [0, 0.16, -0.291]);
-  return finishWeapon(b, 'heron', [0, 0.08, -1.13], { y: 0.16, z: 0.12 }, 0.1);
+  return finishWeapon(b, 'heron', [0, 0.08, -1.13], { y: 0.16, z: 0.12 }, 0.1, [0, 0.03, -0.36]);
 }
 
 function buildPistol(): THREE.Group {
@@ -278,7 +282,7 @@ function buildPistol(): THREE.Group {
   b.add(cylZ(0.008, 0.01), flatMaterial(C.black), [0, 0.083, -0.162]);
   b.add(box(0.01, 0.028, 0.04), frame, [0, 0.03, -0.03]); // trigger guard
   const sight = ironSights(b, 0.098, -0.15, 0.02);
-  return finishWeapon(b, 'pocket', [0, 0.083, -0.168], sight, 0.28);
+  return finishWeapon(b, 'pocket', [0, 0.083, -0.168], sight, 0.28, [0, -0.02, 0]);
 }
 
 function buildRevolver(): THREE.Group {
@@ -292,7 +296,7 @@ function buildRevolver(): THREE.Group {
   b.add(box(0.01, 0.02, 0.02), steel, [0, 0.095, 0.03], [0.6, 0, 0]); // hammer
   b.add(box(0.01, 0.03, 0.04), steel, [0, 0.025, -0.03]);
   const sight = ironSights(b, 0.102, -0.26, 0.02);
-  return finishWeapon(b, 'bulldog', [0, 0.083, -0.28], sight, 0.28);
+  return finishWeapon(b, 'bulldog', [0, 0.083, -0.28], sight, 0.28, [0, -0.02, 0]);
 }
 
 const WEAPON_BUILDERS: Record<WeaponId, () => THREE.Group> = {
@@ -507,6 +511,61 @@ function buildRock(variant = 0): THREE.Group {
   return b.build('rock');
 }
 
+// ---------- First-person arms ----------
+/** A forearm sleeve from `start` along `dir`, as a cylinder rotated from +Y. */
+function forearm(b: PartBuilder, start: V3, dir: V3, sleeve: THREE.Material, cuff: THREE.Material) {
+  const d = new THREE.Vector3(...dir).normalize();
+  const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), d);
+  const e = new THREE.Euler().setFromQuaternion(q);
+  const at = (t: number): V3 => [start[0] + d.x * t, start[1] + d.y * t, start[2] + d.z * t];
+  b.add(cylY(0.032, 0.05, 8), cuff, at(0.025), [e.x, e.y, e.z]);
+  b.add(cylY(0.047, 0.3, 8, 0.036), sleeve, at(0.2), [e.x, e.y, e.z]);
+}
+
+function buildArms(): THREE.Group {
+  const glove = flatMaterial(0x3b3a32, 0.85), sleeve = flatMaterial(0x5a6248, 0.95), cuff = flatMaterial(0x1d1e1c, 0.9);
+  const right = new PartBuilder();
+  right.add(box(0.054, 0.085, 0.056), glove, [0, -0.012, 0.03], [-0.28, 0, 0]);
+  right.add(box(0.05, 0.07, 0.03), glove, [0, -0.015, -0.022], [-0.28, 0, 0]);
+  right.add(box(0.016, 0.018, 0.07), glove, [0.022, 0.03, -0.04]);
+  right.add(box(0.016, 0.018, 0.06), glove, [-0.026, 0.045, -0.008]);
+  forearm(right, [0.012, -0.03, 0.07], [0.33, -0.42, 1], sleeve, cuff);
+  const left = new PartBuilder();
+  left.add(box(0.07, 0.03, 0.09), glove, [0, -0.022, 0]);
+  left.add(box(0.014, 0.045, 0.085), glove, [0.036, 0, 0]);
+  left.add(box(0.016, 0.04, 0.06), glove, [-0.037, -0.005, 0.012]);
+  forearm(left, [-0.01, -0.04, 0.045], [-0.42, -0.5, 1], sleeve, cuff);
+  const g = new THREE.Group();
+  g.name = 'arms';
+  g.add(right.build('arm_right'), left.build('arm_left'));
+  return g;
+}
+
+// ---------- Drop vehicles (used from Phase 3) ----------
+function buildPlane(): THREE.Group {
+  const b = new PartBuilder();
+  const hull = flatMaterial(0x6f7a68, 0.55, 0.4), dark = flatMaterial(0x3a4036, 0.6, 0.3);
+  b.add(cylZ(1.6, 16, 12), hull);
+  b.add(cylZ(1.6, 4, 12, 0.5), hull, [0, 0, -10]);
+  b.add(cylZ(0.45, 6, 12, 1.6), hull, [0, 0.4, 11]);
+  b.add(box(28, 0.35, 3.4), hull, [0, 1.2, -1.5]);
+  for (const s of [1, -1]) for (const x of [4.5, 9]) b.add(cylZ(0.55, 3.2, 8), dark, [s * x, 0.7, -3.2]);
+  b.add(box(0.3, 4, 3), hull, [0, 2.8, 12.6], [0.25, 0, 0]);
+  b.add(box(9, 0.25, 2.2), hull, [0, 1, 12.8]);
+  return b.build('plane');
+}
+
+function buildParachute(): THREE.Group {
+  const b = new PartBuilder();
+  const cells = [flatMaterial(0xd9572b, 0.8), flatMaterial(0xe8dcc0, 0.8)];
+  const n = 9, span = 7, radius = 5;
+  for (let i = 0; i < n; i++) {
+    const ang = ((i + 0.5) / n - 0.5) * span / radius;
+    b.add(box(span / n * 1.02, 0.32, 2.4), cells[i % 2], [Math.sin(ang) * radius, 4.2 + Math.cos(ang) * radius - radius, 0], [0, 0, -ang]);
+  }
+  return b.build('parachute');
+}
+
 // ---------- Public API ----------
 /** Extra variants WorldView can use for visual variety (not part of the AssetKey set). */
 export const proceduralExtras = {
@@ -533,6 +592,14 @@ export function buildProcedural(key: AssetKey): THREE.Object3D {
     case 'target': return buildTarget();
     case 'tree': return buildConifer();
     case 'rock': return buildRock();
+    case 'arms': return buildArms();
+    case 'plane': return buildPlane();
+    case 'parachute': return buildParachute();
+    case 'character:operator': {
+      const g = buildTarget();
+      g.name = 'character:operator';
+      return g;
+    }
   }
   // Unknown key: a visible magenta cube so mistakes are obvious.
   const g = new THREE.Group();

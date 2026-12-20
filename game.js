@@ -274,7 +274,7 @@ window.addEventListener('pagehide',save);
 
 // ----- Circular game hall and shared online rooms -----
 function portalURL(game){
- const url=new URL(game.url),back=new URL('https://vibegame-skygarden-lobby.hzhou8.chatgpt.site/');
+ const url=new URL(game.url),local=/^(localhost|127\.0\.0\.1)$/.test(location.hostname),back=new URL(local?location.origin+location.pathname:'https://vibegame-skygarden-lobby.hzhou8.chatgpt.site/');
  back.searchParams.set('room',online.session?.room||'PUBLIC');back.searchParams.set('resume','1');url.searchParams.set('return',back.href);
  if(game.id==='bedwars'||url.hostname==='bedwars-recreation-sky-lobby.hzhou8.chatgpt.site'){
   url.searchParams.set('online','1');url.searchParams.set('autojoin','1');url.searchParams.set('room',online.session?.room||'PUBLIC');url.searchParams.set('name',online.session?.name||'Player');

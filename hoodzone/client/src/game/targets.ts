@@ -1,11 +1,15 @@
 /**
  * Training dummies: 100 HP + 100 armor, some strafe side to side. Dead dummies tip over and respawn.
+ * When the animated operator model is available (assets/manifest.json), dummies are operators
+ * holding a weapon: they idle, run while strafing and play their death clip instead of tipping.
  */
 import * as THREE from 'three';
 import type { Island } from '../../../shared/src/island';
 import type { TargetSpawn } from '../../../shared/src/loot';
+import { WEAPON_IDS } from '../../../shared/src/weapons';
 import type { AssetManagerApi, HitKind } from '../types';
-import { applyArmorDamage, smoothstep01 } from './math';
+import { CharacterRig } from './character';
+import { applyArmorDamage, damp, smoothstep01 } from './math';
 
 const MAX_HP = 100;
 const MAX_ARMOR = 100;
@@ -29,6 +33,10 @@ export interface Dummy {
   readonly axisX: number;
   readonly axisZ: number;
   readonly phase: number;
+  /** Animated operator, when the rigged model is available. */
+  readonly rig: CharacterRig | null;
+  /** Yaw the dummy faces while standing (towards its POI). */
+  readonly homeYaw: number;
 }
 
 export interface TargetHit {
@@ -55,8 +63,11 @@ export class TargetManager {
     const root = new THREE.Group();
     root.name = 'targets';
     scene.add(root);
+    const useRig = assets.hasModel('character:operator');
     for (const spawn of spawns) {
-      const model = assets.create('target');
+      const rig = useRig ? new CharacterRig(assets) : null;
+      if (rig) rig.hold(assets.create(`weapon:${WEAPON_IDS[spawn.id % WEAPON_IDS.length]}`));
+      const model = rig ? rig.root : assets.create('target');
       model.rotation.order = 'YXZ';
       model.position.set(spawn.x, spawn.y, spawn.z);
       // Face the POI centre so dummies greet players walking in.
@@ -75,6 +86,7 @@ export class TargetManager {
       this.dummies.push({
         spawn, root: model, hp: MAX_HP, armor: MAX_ARMOR, alive: true, deadTime: 0, height, hasParts,
         axisX: fz / len, axisZ: -fx / len, phase: (spawn.id * 1.7) % (Math.PI * 2),
+        rig, homeYaw: model.rotation.y,
       });
     }
   }
@@ -139,26 +151,50 @@ export class TargetManager {
   update(dt: number): void {
     this.time += dt;
     for (const d of this.dummies) {
+      d.rig?.update(dt);
       if (d.alive) {
         if (d.spawn.moving) {
-          const off = Math.sin(this.time * 1.3 + d.phase) * STRAFE_AMPLITUDE;
+          const w = this.time * 1.3 + d.phase;
+          const off = Math.sin(w) * STRAFE_AMPLITUDE;
           const x = d.spawn.x + d.axisX * off, z = d.spawn.z + d.axisZ * off;
           d.root.position.set(x, this.island.surfaceAt(x, z, d.spawn.y + 0.5), z);
+          if (d.rig) {
+            // Run along the strafe line, facing the way it moves; idle at the turnarounds.
+            const v = Math.cos(w) * STRAFE_AMPLITUDE * 1.3;
+            const running = Math.abs(v) > 0.7;
+            d.rig.play(running ? 'run' : 'idle', 0.25);
+            const yaw = running ? Math.atan2(d.axisX * Math.sign(v), d.axisZ * Math.sign(v)) : d.homeYaw;
+            d.root.rotation.y = dampAngle(d.root.rotation.y, yaw, 8, dt);
+          }
           d.root.updateMatrixWorld(true);
         }
         continue;
       }
       d.deadTime += dt;
-      // Tip over backwards, then pop back up after the respawn delay.
-      d.root.rotation.x = -Math.PI / 2 * smoothstep01(d.deadTime / FALL_SECONDS);
+      if (d.rig) {
+        if (d.rig.state !== 'death') d.rig.play('death', 0.1);
+      } else {
+        // Tip over backwards, then pop back up after the respawn delay.
+        d.root.rotation.x = -Math.PI / 2 * smoothstep01(d.deadTime / FALL_SECONDS);
+      }
       if (d.deadTime >= RESPAWN_SECONDS) {
         d.alive = true;
         d.hp = MAX_HP;
         d.armor = MAX_ARMOR;
         d.root.rotation.x = 0;
+        d.root.rotation.y = d.homeYaw;
         d.root.position.set(d.spawn.x, d.spawn.y, d.spawn.z);
+        d.rig?.play('idle', 0);
       }
       d.root.updateMatrixWorld(true);
     }
   }
+}
+
+/** Damp an angle toward a target along the shorter way round. */
+function dampAngle(from: number, to: number, lambda: number, dt: number): number {
+  let delta = (to - from) % (Math.PI * 2);
+  if (delta > Math.PI) delta -= Math.PI * 2;
+  if (delta < -Math.PI) delta += Math.PI * 2;
+  return damp(from, from + delta, lambda, dt);
 }

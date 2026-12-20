@@ -31,16 +31,30 @@ export type AssetKey =
   | `weapon:${WeaponId}`
   | `ammo:${AmmoType}`
   | 'crate' | 'crate-open' | 'cache' | 'cache-open' | 'plate' | 'medkit'
-  | 'target' | 'tree' | 'rock';
+  | 'target' | 'tree' | 'rock'
+  /** First-person gloved arms: nodes `arm_right` / `arm_left`, each with its hand at the origin. */
+  | 'arms'
+  /** Rigged, animated operator (Mixamo bone names, clips listed in assets/keys.ts). */
+  | 'character:operator'
+  | 'plane' | 'parachute';
 
-/** Named attachment points on weapon models (an Object3D with this name inside the model). */
-export type SocketName = 'muzzle' | 'grip' | 'optic' | 'ads';
+/**
+ * Named attachment points (an Object3D named `socket:<name>` inside a model). Weapons have
+ * muzzle, grip (right hand), support (left hand), optic and ads; characters have weapon (on the
+ * right hand bone).
+ */
+export type SocketName = 'muzzle' | 'grip' | 'support' | 'optic' | 'ads' | 'weapon';
 
 export interface AssetManagerApi {
   /** Reads /assets/manifest.json and loads any .glb/.gltf listed; missing or failed entries use procedural fallbacks. */
   load(): Promise<void>;
-  /** A fresh instance (clone) ready to add to a scene. Always succeeds (falls back to procedural). */
+  /**
+   * A fresh instance ready to add to a scene. Always succeeds (falls back to procedural). Skinned
+   * models are cloned with their own skeleton; their clips are on `instance.animations`.
+   */
   create(key: AssetKey): THREE.Object3D;
+  /** True if a manifest model (not the procedural fallback) is used for this key. */
+  hasModel(key: AssetKey): boolean;
   /** Find a named socket inside an instance returned by create(). */
   socket(instance: THREE.Object3D, name: SocketName): THREE.Object3D | null;
   /** Colour for a rarity tier, as a THREE-compatible hex number. */

@@ -1,6 +1,7 @@
 /**
  * First-person weapon model attached to the camera: hip / ADS poses, sway, bob, recoil kick,
- * reload dip, swap raise and a muzzle flash at the 'muzzle' socket.
+ * reload dip, swap raise and a muzzle flash at the 'muzzle' socket. Gloved arms ride on the
+ * weapon's 'grip' (right hand) and 'support' (left hand) sockets, so they follow every pose.
  */
 import * as THREE from 'three';
 import type { WeaponId } from '../../../shared/src/weapons';
@@ -46,10 +47,20 @@ export class ViewModel {
   private swayY = 0;
   private sprintT = 0;
   private weapon: WeaponId | null = null;
+  private readonly armRight: THREE.Object3D | null;
+  private readonly armLeft: THREE.Object3D | null;
 
   constructor(camera: THREE.Camera, private readonly assets: AssetManagerApi) {
     this.holder.name = 'viewmodel';
     camera.add(this.holder);
+    const arms = assets.create('arms');
+    arms.traverse(o => {
+      o.castShadow = false;
+      o.receiveShadow = false;
+      o.frustumCulled = false;
+    });
+    this.armRight = arms.getObjectByName('arm_right') ?? null;
+    this.armLeft = arms.getObjectByName('arm_left') ?? null;
     this.flashSprite = new THREE.Sprite(new THREE.SpriteMaterial({
       map: glowTexture(), color: 0xffc35a, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
     }));
@@ -69,6 +80,8 @@ export class ViewModel {
     this.weapon = id;
     if (this.model) this.holder.remove(this.model);
     this.flashSprite.removeFromParent();
+    this.armRight?.removeFromParent();
+    this.armLeft?.removeFromParent();
     this.model = null;
     this.muzzle = null;
     this.raiseT = 0;
@@ -98,11 +111,21 @@ export class ViewModel {
       parent?.add(model);
     }
 
+    this.attachArm(this.armRight, this.assets.socket(model, 'grip') ?? model);
+    this.attachArm(this.armLeft, this.assets.socket(model, 'support') ?? model);
+
     this.muzzle = this.assets.socket(model, 'muzzle');
     const flashParent = this.muzzle ?? model;
     if (!this.muzzle) this.flashSprite.position.set(0, 0.03, -0.6);
     else this.flashSprite.position.set(0, 0, -0.04);
     flashParent.add(this.flashSprite);
+  }
+
+  private attachArm(arm: THREE.Object3D | null, at: THREE.Object3D): void {
+    if (!arm) return;
+    at.add(arm);
+    arm.position.set(0, 0, 0);
+    arm.rotation.set(0, 0, 0);
   }
 
   /** Brief muzzle flash and a visual kick scaled by weapon recoil (degrees). */

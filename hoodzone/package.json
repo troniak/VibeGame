@@ -9,7 +9,11 @@
     "build": "tsc --noEmit && vite build --config client/vite.config.ts",
     "preview": "vite preview --config client/vite.config.ts",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "assets:build": "node tools/assets/blender.mjs build_all.py",
+    "assets:mixamo": "node tools/assets/blender.mjs pack_mixamo.py",
+    "assets:preview": "node tools/assets/blender.mjs preview.py",
+    "assets:check": "vitest run tests/assets.test.ts"
   },
   "dependencies": {
     "three": "^0.187.0"

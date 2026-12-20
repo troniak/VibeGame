@@ -15,7 +15,11 @@ npm run dev        # http://localhost:5180
 npm test           # unit tests (vitest)
 npm run typecheck  # tsc --noEmit
 npm run build      # static build in hoodzone/dist (relative paths, host anywhere)
+npm run assets:build   # regenerate the .glb models with Blender (tools/assets/README.md)
+npm run assets:check   # validate the manifest and models
 ```
+
+While `npm run dev` is running, `http://localhost:5180/viewer.html` shows every model, the first-person arms for each weapon and the operator's animations.
 
 URL options: `?seed=12` builds a different island, `?size=1500` builds a 1.5 km island, and `?return=https://…` adds a **Return to game hall** button. The VibeGame lobby portal passes `return` automatically.
 
@@ -46,7 +50,8 @@ shared/src/   Deterministic rules used by the client and the future server:
 client/src/   types.ts (module contracts), main.ts (wiring),
               assets/ (AssetManager + procedural low-poly fallbacks), world/ (island rendering),
               game/ (input, player, weapons, loot, targets, GameSession), ui/ (HUD, map, menus)
-client/public/assets/manifest.json   Register .glb/.gltf models here; missing models fall back to procedural ones
+client/public/assets/manifest.json   Registered .glb models (written by tools/assets); missing ones fall back to procedural models
+tools/assets/ Blender generators for every model, the Mixamo character packer and the manifest check (see tools/assets/README.md)
 server/       Phase 2 (authoritative WebSocket server)
 tests/        Vitest unit tests
 ```

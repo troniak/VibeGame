@@ -10,7 +10,6 @@ import * as THREE from 'three';
 import type { AssetManagerApi, Quality, WorldViewApi, WorldViewFactory } from '../types';
 import type { Building, Island } from '../../../shared/src/island';
 import { fbm, hash2 } from '../../../shared/src/rng';
-import { AssetManager } from '../assets/AssetManager';
 import { proceduralExtras } from '../assets/procedural';
 
 const SKY_HORIZON = 0xbcd6e8;
@@ -474,7 +473,7 @@ export const createWorldView: WorldViewFactory = (island: Island, assets: AssetM
   const allSpots = island.treeSpots(TREE_MAX + ROCK_COUNT);
   const treeSpots = allSpots.slice(0, TREE_MAX);
   const rockSpots = allSpots.slice(TREE_MAX);
-  const customTree = assets instanceof AssetManager && assets.hasModel('tree');
+  const customTree = assets.hasModel('tree');
   const variants = [assets.create('tree'), customTree ? assets.create('tree') : proceduralExtras.broadleaf()];
   const treeSets: ScatterSet[] = variants.map(() => ({ meshes: [], prefix: [] }));
   const perVariant: { x: number; y: number; z: number; scale: number; rot: number; shade: number }[][] = variants.map(() => []);

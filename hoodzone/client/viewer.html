@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>HoodZone asset viewer</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #1b1f24; color: #dde3ea; font: 13px/1.4 system-ui, sans-serif; overflow: hidden; }
+      #bar { position: fixed; top: 8px; left: 8px; display: flex; gap: 6px; flex-wrap: wrap; z-index: 1; }
+      #bar a { color: inherit; background: #2b323a; padding: 4px 8px; border-radius: 4px; text-decoration: none; }
+      #bar a.on { background: #3e9bff; color: #fff; }
+      #info { position: fixed; bottom: 8px; left: 8px; opacity: 0.8; z-index: 1; }
+    </style>
+  </head>
+  <body>
+    <div id="bar"></div>
+    <div id="info"></div>
+    <script type="module" src="./src/viewer.ts"></script>
+  </body>
+</html>

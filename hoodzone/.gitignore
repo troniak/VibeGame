@@ -1,2 +1,5 @@
 node_modules/
 dist/
+__pycache__/
+tools/assets/mixamo/*
+!tools/assets/mixamo/.gitkeep

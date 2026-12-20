@@ -1,15 +1,92 @@
 {
   "_readme": [
-    "HoodZone model manifest. Every AssetKey has a procedural low-poly fallback, so this file may list nothing.",
-    "To replace a model: drop a .glb or .gltf into client/public/assets/models/ and add an entry under \"models\" keyed by its AssetKey.",
-    "Keys: weapon:ranger, weapon:ferret, weapon:mule, weapon:thumper, weapon:heron, weapon:pocket, weapon:bulldog, ammo:light, ammo:medium, ammo:heavy, ammo:shells, ammo:longshot, crate, crate-open, cache, cache-open, plate, medkit, target, tree, rock.",
+    "HoodZone model manifest. Every AssetKey has a procedural low-poly fallback, so an entry may be removed at any time.",
+    "Most entries are written by the Blender generators: `npm run assets:build` (see tools/assets/README.md). Hand-added entries and hand-tuned fields are kept when it runs.",
+    "To replace a model by hand: put a .glb in client/public/assets/models/ and add an entry under \"models\" keyed by its AssetKey. `npm run assets:check` validates the result.",
+    "Keys: weapon:ranger, weapon:ferret, weapon:mule, weapon:thumper, weapon:heron, weapon:pocket, weapon:bulldog, ammo:light, ammo:medium, ammo:heavy, ammo:shells, ammo:longshot, crate, crate-open, cache, cache-open, plate, medkit, target, tree, rock, arms, character:operator, plane, parachute.",
     "Entry fields: url (relative to assets/), scale (number or [x,y,z]), rotation ([x,y,z] degrees), position ([x,y,z] metres), sockets ({ name: [x,y,z] }).",
-    "Weapons face -Z with the pistol grip at the origin, in metres. Sockets: muzzle (barrel tip), grip (hand), optic (sight centre), ads (camera position when aiming, on the sight line behind the optic).",
-    "Sockets may instead be empties inside the .glb named socket_muzzle, socket_grip, socket_optic, socket_ads. Missing weapon sockets are guessed from the bounding box.",
+    "Weapons face -Z with the pistol grip at the origin, in metres. Sockets: muzzle (barrel tip), grip (right hand), support (left hand), optic (sight centre), ads (camera position when aiming, on the sight line behind the optic).",
+    "Sockets may instead be empties inside the .glb named socket_muzzle, socket_grip, socket_support, socket_optic, socket_ads (socket_ads_anchor also works). Missing weapon sockets are guessed from the bounding box.",
     "Floor items have their origin at bottom-centre. The target needs meshes named part_head and part_body (renamed to part:head / part:body on load).",
-    "Example: \"models\": { \"weapon:ranger\": { \"url\": \"models/ranger.glb\", \"scale\": 1, \"rotation\": [0, 180, 0], \"sockets\": { \"muzzle\": [0, 0.085, -0.74], \"ads\": [0, 0.17, 0.16] } } }",
+    "arms: nodes arm_right and arm_left, each with its hand at the node origin (placed on the grip / support sockets). character:operator: a skinned model facing +Z with clips idle, run, sprint, crouch, jump, fall, parachute, downed, death and an empty socket_weapon (or a *RightHand bone).",
     "If a model fails to load, a warning is logged and the procedural model is used."
   ],
   "version": 1,
-  "models": {}
+  "models": {
+    "ammo:heavy": {
+      "url": "models/props/ammo-heavy.glb"
+    },
+    "ammo:light": {
+      "url": "models/props/ammo-light.glb"
+    },
+    "ammo:longshot": {
+      "url": "models/props/ammo-longshot.glb"
+    },
+    "ammo:medium": {
+      "url": "models/props/ammo-medium.glb"
+    },
+    "ammo:shells": {
+      "url": "models/props/ammo-shells.glb"
+    },
+    "arms": {
+      "url": "models/characters/arms.glb"
+    },
+    "cache": {
+      "url": "models/props/cache.glb"
+    },
+    "cache-open": {
+      "url": "models/props/cache-open.glb"
+    },
+    "character:operator": {
+      "url": "models/characters/operator.glb"
+    },
+    "crate": {
+      "url": "models/props/crate.glb"
+    },
+    "crate-open": {
+      "url": "models/props/crate-open.glb"
+    },
+    "medkit": {
+      "url": "models/props/medkit.glb"
+    },
+    "parachute": {
+      "url": "models/vehicles/parachute.glb"
+    },
+    "plane": {
+      "url": "models/vehicles/plane.glb"
+    },
+    "plate": {
+      "url": "models/props/plate.glb"
+    },
+    "rock": {
+      "url": "models/props/rock.glb"
+    },
+    "target": {
+      "url": "models/props/target.glb"
+    },
+    "tree": {
+      "url": "models/props/tree.glb"
+    },
+    "weapon:bulldog": {
+      "url": "models/weapons/bulldog.glb"
+    },
+    "weapon:ferret": {
+      "url": "models/weapons/ferret.glb"
+    },
+    "weapon:heron": {
+      "url": "models/weapons/heron.glb"
+    },
+    "weapon:mule": {
+      "url": "models/weapons/mule.glb"
+    },
+    "weapon:pocket": {
+      "url": "models/weapons/pocket.glb"
+    },
+    "weapon:ranger": {
+      "url": "models/weapons/ranger.glb"
+    },
+    "weapon:thumper": {
+      "url": "models/weapons/thumper.glb"
+    }
+  }
 }
