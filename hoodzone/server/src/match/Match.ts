@@ -453,7 +453,7 @@ export class Match implements MatchApi {
     const head: boolean[] = [];
     for (let i = 0; i < dirs.length; i++) {
       const dir = dirs[i];
-      const world = raycastWorld(this.island, eye, dir, def.maxRange);
+      const world = raycastWorld(this.island, eye, dir, def.maxRange, this.props);
       const range = world ?? def.maxRange;
       const h = boxes.length ? raycastHitboxes(eye, dir, range, boxes, p.id) : null;
       if (i === 0) {
@@ -715,7 +715,7 @@ export class Match implements MatchApi {
         let visible = true;
         if (dist > 0.5) {
           const dir = { x: tx / dist, y: ty / dist, z: tz / dist };
-          const w = raycastWorld(this.island, eye, dir, dist);
+          const w = raycastWorld(this.island, eye, dir, dist, this.props);
           visible = w === null || w >= dist - 0.3;
         }
         this.vis[slot] = visible ? 2 : 1;

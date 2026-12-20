@@ -3,6 +3,7 @@
  * hitboxes and Kestrel Isle (terrain, bridges, buildings), pellet cones, spread and armor-first damage.
  * Mirrors the Phase 1 client rules in client/src/game/weapons.ts.
  */
+import type { PropColliders } from './colliders';
 import type { Island } from './island';
 import { MAX_REWIND_MS, TICK_RATE, type Hitbox, type RayHit, type Vec3 } from './protocol';
 import type { WeaponDef } from './weapons';
@@ -221,12 +222,19 @@ function rayTerrain(island: Island, o: Vec3, d: Vec3, maxT: number): number | nu
   }
 }
 
-/** Distance to the first terrain / water / bridge / building hit along a unit ray, or null within maxRange. */
-export function raycastWorld(island: Island, origin: Vec3, dir: Vec3, maxRange: number): number | null {
+/**
+ * Distance to the first terrain / water / bridge / building / prop (tree trunk, rock, crate) hit along a
+ * unit ray, or null within maxRange. Pass the match's PropColliders so props block shots and sight lines.
+ */
+export function raycastWorld(island: Island, origin: Vec3, dir: Vec3, maxRange: number, props: PropColliders | null = null): number | null {
   let best = rayTerrain(island, origin, dir, maxRange);
   for (const box of buildingBoxes(island)) {
     const t = rayAabb(origin, dir, box, best ?? maxRange);
     if (t !== null && t > 0 && (best === null || t < best)) best = t;
+  }
+  if (props) {
+    const t = props.raycast(origin, dir, best ?? maxRange);
+    if (t !== null && (best === null || t < best)) best = t;
   }
   return best;
 }
