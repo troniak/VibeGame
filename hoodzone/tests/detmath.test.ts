@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { dcos, dhypot, dsin } from '../shared/src/detmath';
+import { dcos, dexp, dhypot, dhypot3, dsin } from '../shared/src/detmath';
 
 /** IEEE-754 bit pattern of a double as 16 hex digits (big-endian). */
 function bits(v: number): string {
@@ -140,5 +140,39 @@ describe('detmath identities and edge cases', () => {
     expect(dhypot(NaN, 1)).toBeNaN();
     expect(dhypot(-3, -4)).toBe(5);
     expect(Object.is(dhypot(-0, -0), 0)).toBe(true);
+  });
+});
+
+describe('dexp / dhypot3 (shared movement, combat)', () => {
+  // Golden bits, generated once on V8: any conforming engine must reproduce them.
+  const GOLDEN_EXP: [number, string][] = [
+    [-0.7, '3fdfc80db9dd5542'],
+    [-0.0125, '3fef9a3cc26c0f05'],
+    [0.5, '3ffa61298e1e069c'],
+    [1, '4005bf0a8b14576a'],
+    [-20, '3e21b48655f37267'],
+    [3.3, '403b1cd5e7807b7b'],
+  ];
+  it('matches the golden bits', () => {
+    for (const [x, e] of GOLDEN_EXP) expect(bits(dexp(x))).toBe(e);
+  });
+
+  it('is within 2 ulp of Math.exp over its range', () => {
+    for (let x = -700; x <= 700; x += 0.0731) {
+      const want = Math.exp(x);
+      expect(Math.abs(dexp(x) - want)).toBeLessThanOrEqual(want * 4.5e-16);
+    }
+  });
+
+  it('handles the edges', () => {
+    expect(dexp(0)).toBe(1);
+    expect(dexp(-1000)).toBe(0);
+    expect(dexp(1000)).toBe(Infinity);
+    expect(dexp(NaN)).toBeNaN();
+  });
+
+  it('dhypot3 is the Euclidean length', () => {
+    expect(dhypot3(2, 3, 6)).toBe(7);
+    expect(dhypot3(0, 0, 0)).toBe(0);
   });
 });

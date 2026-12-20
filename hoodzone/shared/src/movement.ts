@@ -9,6 +9,7 @@
 import type { Building, Island } from './island';
 import { BTN, DOWNED_SPEED_SCALE } from './protocol';
 import type { MoveOptions, MoveState, PlayerInput, Vec3 } from './protocol';
+import { dcos, dexp, dhypot, dsin } from './detmath';
 
 export const PLAYER_RADIUS = 0.35;
 /** Body heights (feet to top of head) used for wall overlap and hitboxes. */
@@ -49,7 +50,7 @@ const SNAP_DOWN = 0.45;
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
 function damp(current: number, target: number, rate: number, dt: number): number {
-  return target + (current - target) * Math.exp(-rate * dt);
+  return target + (current - target) * dexp(-rate * dt);
 }
 
 const smoothstep01 = (t: number) => {
@@ -128,10 +129,10 @@ export function stepMove(island: Island, s: MoveState, input: PlayerInput, opts:
   if (held(BTN.back)) fwd -= 1;
   if (held(BTN.right)) side += 1;
   if (held(BTN.left)) side -= 1;
-  const sinY = Math.sin(s.yaw), cosY = Math.cos(s.yaw);
+  const sinY = dsin(s.yaw), cosY = dcos(s.yaw);
   let wx = sinY * fwd + cosY * side;
   let wz = -cosY * fwd + sinY * side;
-  const wl = Math.hypot(wx, wz);
+  const wl = dhypot(wx, wz);
   if (wl > 0) { wx /= wl; wz /= wl; }
 
   s.crouching = !s.swimming && (downed || held(BTN.crouch));

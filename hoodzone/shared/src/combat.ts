@@ -6,6 +6,7 @@
 import type { Island } from './island';
 import { MAX_REWIND_MS, TICK_RATE, type Hitbox, type RayHit, type Vec3 } from './protocol';
 import type { WeaponDef } from './weapons';
+import { dcos, dhypot3, dsin } from './detmath';
 
 const DEG = Math.PI / 180;
 
@@ -234,27 +235,27 @@ export function raycastWorld(island: Island, origin: Vec3, dir: Vec3, maxRange: 
 
 /** Look direction for yaw/pitch (yaw 0 = north/-z, clockwise toward +x; pitch + looks up). */
 export function lookDirection(yaw: number, pitch: number): Vec3 {
-  const cp = Math.cos(pitch);
-  return { x: Math.sin(yaw) * cp, y: Math.sin(pitch), z: -Math.cos(yaw) * cp };
+  const cp = dcos(pitch);
+  return { x: dsin(yaw) * cp, y: dsin(pitch), z: -dcos(yaw) * cp };
 }
 
 function sampleCone(dir: Vec3, halfAngle: number, r1: number, r2: number): Vec3 {
   if (halfAngle <= 0) return { x: dir.x, y: dir.y, z: dir.z };
-  const cosT = 1 - r1 * (1 - Math.cos(halfAngle));
+  const cosT = 1 - r1 * (1 - dcos(halfAngle));
   const sinT = Math.sqrt(Math.max(0, 1 - cosT * cosT));
   const phi = r2 * Math.PI * 2;
   const helper = Math.abs(dir.y) < 0.99 ? { x: 0, y: 1, z: 0 } : { x: 1, y: 0, z: 0 };
   let ux = helper.y * dir.z - helper.z * dir.y;
   let uy = helper.z * dir.x - helper.x * dir.z;
   let uz = helper.x * dir.y - helper.y * dir.x;
-  const ul = Math.hypot(ux, uy, uz) || 1;
+  const ul = dhypot3(ux, uy, uz) || 1;
   ux /= ul; uy /= ul; uz /= ul;
   const vx = dir.y * uz - dir.z * uy, vy = dir.z * ux - dir.x * uz, vz = dir.x * uy - dir.y * ux;
-  const a = Math.cos(phi) * sinT, b = Math.sin(phi) * sinT;
+  const a = dcos(phi) * sinT, b = dsin(phi) * sinT;
   const x = dir.x * cosT + ux * a + vx * b;
   const y = dir.y * cosT + uy * a + vy * b;
   const z = dir.z * cosT + uz * a + vz * b;
-  const l = Math.hypot(x, y, z) || 1;
+  const l = dhypot3(x, y, z) || 1;
   return { x: x / l, y: y / l, z: z / l };
 }
 

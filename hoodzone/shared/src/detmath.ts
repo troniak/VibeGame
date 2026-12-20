@@ -96,3 +96,55 @@ export function dhypot(x: number, y: number): number {
   if (x === Infinity || x === -Infinity || y === Infinity || y === -Infinity) return Infinity;
   return Math.sqrt(x * x + y * y);
 }
+
+/** Deterministic 3D Math.hypot replacement for finite vectors: sqrt(x*x + y*y + z*z). */
+export function dhypot3(x: number, y: number, z: number): number {
+  return Math.sqrt(x * x + y * y + z * z);
+}
+
+// fdlibm __ieee754_exp constants.
+const LN2_HI = 6.93147180369123816490e-1; // 0x3FE62E42FEE00000
+const LN2_LO = 1.90821492927058770002e-10; // 0x3DEA39EF35793C76
+const INV_LN2 = 1.44269504088896338700e+0;
+const P1 = 1.66666666666666019037e-1;
+const P2 = -2.77777777770155933842e-3;
+const P3 = 6.61375632143793436117e-5;
+const P4 = -1.65339022054652515390e-6;
+const P5 = 4.13813679705723846039e-8;
+
+/**
+ * Deterministic Math.exp replacement (fdlibm's algorithm, only correctly rounded ops). Accurate to
+ * about 1 ulp. Returns 0 below -745 and Infinity above 709.78; NaN propagates.
+ */
+export function dexp(x: number): number {
+  if (Number.isNaN(x)) return NaN;
+  if (x > 709.782712893384) return Infinity;
+  if (x < -745.1332191019411) return 0;
+  if (x === 0) return 1;
+  const k = Math.round(x * INV_LN2);
+  const hi = x - k * LN2_HI; // exact: k * LN2_HI has few significant bits for |k| < 2^11
+  const lo = k * LN2_LO;
+  const r = hi - lo;
+  const t = r * r;
+  const c = r - t * (P1 + t * (P2 + t * (P3 + t * (P4 + t * P5))));
+  const y = 1 - ((lo - (r * c) / (2 - c)) - hi);
+  // Scale by 2^k with exact power-of-two multiplications (split so 2^k itself never overflows).
+  let out = y;
+  let n = k;
+  while (n > 0) { const s = n > 1000 ? 1000 : n; out *= pow2(s); n -= s; }
+  while (n < 0) { const s = n < -1000 ? -1000 : n; out *= pow2(s); n -= s; }
+  return out;
+}
+
+/** 2^n for integer |n| <= 1000, exactly (repeated squaring of powers of two is exact). */
+function pow2(n: number): number {
+  let base = n < 0 ? 0.5 : 2;
+  let e = n < 0 ? -n : n;
+  let out = 1;
+  while (e > 0) {
+    if (e & 1) out *= base;
+    base *= base;
+    e >>= 1;
+  }
+  return out;
+}
