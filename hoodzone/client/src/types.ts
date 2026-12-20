@@ -59,6 +59,10 @@ export interface AssetManagerApi {
   socket(instance: THREE.Object3D, name: SocketName): THREE.Object3D | null;
   /** Colour for a rarity tier, as a THREE-compatible hex number. */
   rarityColor(rarity: RarityId): number;
+  /** A texture from the manifest; falls back to a flat-colour texture. Shared: clone before mutating. */
+  texture(id: string): THREE.Texture;
+  /** True if the manifest texture (not the fallback) loaded for this id. */
+  hasTexture(id: string): boolean;
 }
 
 // ---------- World rendering ----------
@@ -185,4 +189,6 @@ export interface MapOverlayApi {
   readonly isOpen: boolean;
   /** Redraw with the latest state while open. */
   update(state: HudState): void;
+  /** Close and remove listeners and DOM. */
+  dispose(): void;
 }

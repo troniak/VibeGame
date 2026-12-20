@@ -103,6 +103,14 @@ export interface SettingsMenuOptions {
   onResume(): void;
   onRestart(): void;
   returnUrl: string | null;
+  /** Whether the running WebGL context was created with MSAA (it cannot change until reload). */
+  antialiasAtBoot?: boolean;
+}
+
+/** Note for the Quality row when the chosen quality wants different MSAA than the running context. */
+export function antialiasNote(quality: Quality, antialiasAtBoot: boolean | undefined): string | null {
+  if (antialiasAtBoot === undefined) return null;
+  return (quality !== 'low') !== antialiasAtBoot ? 'Antialiasing applies after reload' : null;
 }
 
 type NumKey = 'sensitivity' | 'adsSensitivity' | 'fov' | 'volume';
@@ -140,7 +148,11 @@ export class SettingsMenu {
     form.append(this.slider('Field of view', 'fov', 60, 100, 1, v => `${Math.round(v)}°`));
     form.append(this.toggle('Invert Y', 'invertY'));
     form.append(el('h3', 'hz-section', 'Audio & video'));
-    form.append(this.slider('Volume', 'volume', 0, 1, 0.01, v => `${Math.round(v * 100)}%`));
+    // Audio arrives in Phase 3: keep the stored value, but don't offer a control that does nothing.
+    const volume = this.slider('Volume (audio coming soon)', 'volume', 0, 1, 0.01, v => `${Math.round(v * 100)}%`);
+    volume.classList.add('is-disabled');
+    volume.querySelector('input')!.disabled = true;
+    form.append(volume);
     form.append(this.qualitySelect());
     form.append(this.toggle('Show FPS', 'showFps'));
     main.append(form);
@@ -248,9 +260,16 @@ export class SettingsMenu {
       seg.append(b);
       return b;
     });
-    const paint = () => buttons.forEach((b, i) => b.classList.toggle('is-active', QUALITIES[i] === this.settings.quality));
+    const note = el('span', 'hz-row-note');
+    const paint = () => {
+      buttons.forEach((b, i) => b.classList.toggle('is-active', QUALITIES[i] === this.settings.quality));
+      const text = antialiasNote(this.settings.quality, this.opts.antialiasAtBoot);
+      note.textContent = text ?? '';
+      note.hidden = text === null;
+    };
     this.refreshers.push(paint);
     control.append(seg);
+    row.append(note);
     return row;
   }
 }

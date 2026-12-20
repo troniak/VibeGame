@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  RARITIES, RARITY_IDS, STARTING_WEAPON, WEAPONS, WEAPON_IDS,
-  damageAt, fireIntervalSeconds, magazineSize, recoilFor,
+  AMMO_BOX, AMMO_CAP, RARITIES, RARITY_IDS, STARTING_WEAPON, WEAPONS, WEAPON_IDS,
+  adsFovFor, damageAt, fireIntervalSeconds, magazineSize, recoilFor, type AmmoType,
 } from '../shared/src/weapons';
 
 describe('weapon table', () => {
@@ -120,6 +120,43 @@ describe('fire rate and pellets', () => {
         if (WEAPONS[id].pellets > 1) continue;
         expect(total).toBeGreaterThan(damageAt(WEAPONS[id], 'worn', 0));
       }
+    }
+  });
+});
+
+describe('falloff edge at max range', () => {
+  it('Ranger keeps 70% at exactly 300 m, then drops to 0 just beyond', () => {
+    const w = WEAPONS.ranger;
+    expect(damageAt(w, 'worn', 300)).toBe(18.9);
+    expect(damageAt(w, 'worn', 300.01)).toBe(0);
+  });
+
+  it.each(WEAPON_IDS)('%s: minDamageScale at maxRange, 0 beyond', id => {
+    const w = WEAPONS[id];
+    expect(damageAt(w, 'worn', w.maxRange)).toBeCloseTo(Math.round(w.damage * w.minDamageScale * 10) / 10, 6);
+    expect(damageAt(w, 'worn', w.maxRange + 0.01)).toBe(0);
+  });
+});
+
+describe('adsFovFor', () => {
+  it.each(WEAPON_IDS)('%s: zooms further (lower FOV) with each rarity tier', id => {
+    const w = WEAPONS[id];
+    let prev = Infinity;
+    for (const r of RARITY_IDS) {
+      const fov = adsFovFor(w, r);
+      expect(fov).toBeLessThanOrEqual(prev);
+      expect(fov).toBeGreaterThan(0);
+      prev = fov;
+    }
+    expect(adsFovFor(w, 'worn')).toBe(w.adsFov);
+  });
+});
+
+describe('ammo tables', () => {
+  it('one ammo box never exceeds the carry cap', () => {
+    for (const a of Object.keys(AMMO_BOX) as AmmoType[]) {
+      expect(AMMO_BOX[a], a).toBeGreaterThan(0);
+      expect(AMMO_BOX[a], a).toBeLessThanOrEqual(AMMO_CAP[a]);
     }
   });
 });

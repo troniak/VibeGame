@@ -58,7 +58,12 @@ export const RIVER_POINTS: [number, number][] = [
 export const GRID_COLUMNS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'] as const;
 export const GRID_ROWS = 8;
 
+/**
+ * Grid cell label (e.g. "C4") for a world position. Positions off the island clamp to the edge cell;
+ * a non-finite coordinate or size returns "—" so the HUD never shows "undefined5".
+ */
 export function gridLabel(x: number, z: number, size: number): string {
+  if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(size) || size <= 0) return '\u2014';
   const half = size / 2, cell = size / GRID_ROWS;
   const c = Math.min(GRID_ROWS - 1, Math.max(0, Math.floor((x + half) / cell)));
   const r = Math.min(GRID_ROWS - 1, Math.max(0, Math.floor((z + half) / cell)));

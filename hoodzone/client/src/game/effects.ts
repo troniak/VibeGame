@@ -33,6 +33,8 @@ export class ShotEffects {
   private readonly puffs: Puff[] = [];
   private nextTracer = 0;
   private nextPuff = 0;
+  private readonly dir = new THREE.Vector3();
+  private readonly start = new THREE.Vector3();
 
   constructor(scene: THREE.Scene) {
     this.root.name = 'shot-effects';
@@ -60,9 +62,9 @@ export class ShotEffects {
     if (!this.tracers.length) return;
     const t = this.tracers[this.nextTracer++ % this.tracers.length];
     // Start the visible streak a little ahead of the muzzle so it doesn't smear over the viewmodel.
-    const dir = to.clone().sub(from);
+    const dir = this.dir.subVectors(to, from);
     const len = dir.length();
-    const start = from.clone().addScaledVector(dir.normalize(), Math.min(1.5, len * 0.1));
+    const start = this.start.copy(from).addScaledVector(dir.normalize(), Math.min(1.5, len * 0.1));
     const pos = t.line.geometry.getAttribute('position') as THREE.BufferAttribute;
     pos.setXYZ(0, start.x, start.y, start.z);
     pos.setXYZ(1, to.x, to.y, to.z);

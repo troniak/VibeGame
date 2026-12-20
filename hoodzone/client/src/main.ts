@@ -9,6 +9,7 @@ import { generateLoot } from '../../shared/src/loot';
 import { AssetManager } from './assets/AssetManager';
 import { createWorldView } from './world/WorldView';
 import { Input } from './game/input';
+import { LockFlow, type LockAction, type Screen } from './game/lockflow';
 import { GameSession } from './game/GameSession';
 import { Hud } from './ui/Hud';
 import { MapOverlay } from './ui/MapOverlay';
@@ -22,8 +23,6 @@ import { loadIdentity, saveCallsign } from './net/identity';
 import { resolveServerUrl } from './net/serverUrl';
 import type { MatchResult, MatchStart } from '../../shared/src/protocol';
 import type { GameSessionApi, HitKind, Quality, Settings } from './types';
-
-type State = 'start' | 'playing' | 'paused' | 'map';
 
 const params = new URLSearchParams(location.search);
 
@@ -50,7 +49,10 @@ let settings: Settings = loadSettings();
 
 const pixelRatioFor = (q: Quality) => Math.min(window.devicePixelRatio, q === 'high' ? 2 : q === 'medium' ? 1.5 : 1);
 
-const renderer = new THREE.WebGLRenderer({ antialias: settings.quality !== 'low', powerPreference: 'high-performance' });
+// MSAA is fixed when the WebGL context is created, so a Quality change only toggles it on the next load
+// (the settings menu says so). Pixel ratio and shadows change live.
+const bootAntialias = settings.quality !== 'low';
+const renderer = new THREE.WebGLRenderer({ antialias: bootAntialias, powerPreference: 'high-performance' });
 renderer.setPixelRatio(pixelRatioFor(settings.quality));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -77,6 +79,18 @@ function pickSpawn(): { x: number; z: number } {
     if (!inside && island.isLand(x, z)) return { x, z };
   }
   return { x: poi.x, z: poi.z };
+}
+
+/** How long to wait for pointer lock before giving up and showing the previous screen again. */
+const LOCK_TIMEOUT_MS = 1500;
+
+/** Recompile every material, e.g. after renderer.shadowMap.enabled changed (shader defines differ). */
+function invalidateMaterials(root: THREE.Object3D): void {
+  root.traverse(obj => {
+    const mat = (obj as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+    if (!mat) return;
+    for (const m of Array.isArray(mat) ? mat : [mat]) m.needsUpdate = true;
+  });
 }
 
 /** March a ray from the camera to the terrain, for middle-click pings. */
@@ -117,7 +131,13 @@ async function boot() {
   /** True while the provisional "eliminated" results are up (Solo, or the whole squad is out). */
   let eliminatedShown = false;
 
-  let state: State = 'start';
+  const flow = new LockFlow();
+  const teardown: (() => void)[] = [];
+  const listen = <T extends Event>(target: EventTarget, type: string, fn: (e: T) => void) => {
+    target.addEventListener(type, fn as EventListener);
+    teardown.push(() => target.removeEventListener(type, fn as EventListener));
+  };
+
   const map = new MapOverlay(uiRoot, island, (x, z) => session?.togglePing(x, z));
   const menu = new SettingsMenu(uiRoot, settings, {
     onChange(s) {
@@ -127,13 +147,18 @@ async function boot() {
       if (qualityChanged) {
         world.setQuality(s.quality);
         renderer.setPixelRatio(pixelRatioFor(s.quality));
-        renderer.shadowMap.enabled = s.quality !== 'low';
+        const shadows = s.quality !== 'low';
+        if (renderer.shadowMap.enabled !== shadows) {
+          renderer.shadowMap.enabled = shadows;
+          invalidateMaterials(scene);
+        }
       }
       if (!s.showFps) hud.setFps(null);
     },
     onResume: () => resume(),
     onRestart: () => location.reload(),
     returnUrl,
+    antialiasAtBoot: bootAntialias,
   });
   const start = new StartScreen(uiRoot, { onPlay: () => resume(), returnUrl });
   const results = new ResultsScreen(uiRoot);
@@ -214,7 +239,7 @@ async function boot() {
 
   /** Dispose the online session (Three.js objects, snapshot listener) and release the pointer. */
   function teardownOnline(): void {
-    state = 'start';
+    releaseToMenus();
     input.clear();
     input.exitLock();
     menu.close();
@@ -257,7 +282,7 @@ async function boot() {
   /** Eliminated with no teammate to watch: show the result now instead of a frozen view until matchEnd. */
   function showEliminated(result: MatchResult): void {
     eliminatedShown = true;
-    state = 'start';
+    releaseToMenus();
     input.clear();
     input.exitLock();
     menu.close();
@@ -271,60 +296,118 @@ async function boot() {
     lobby.showError(message);
   }
 
-  function resume() {
+  // Shown over the restored screen when the browser refused pointer lock.
+  const lockHint = document.createElement('div');
+  lockHint.className = 'hz-lock-hint';
+  lockHint.hidden = true;
+  uiRoot.append(lockHint);
+  const LOCK_HINTS: Record<Screen, string> = {
+    start: 'The browser blocked mouse capture. Click Play again.',
+    paused: 'The browser blocked mouse capture. Click Resume again.',
+    map: 'The browser blocked mouse capture. Press M again to close the map.',
+  };
+
+  let lockTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearLockTimer = () => { if (lockTimer !== undefined) { clearTimeout(lockTimer); lockTimer = undefined; } };
+  teardown.push(clearLockTimer);
+
+  /** Leave play for the lobby/results screens: back to 'start', dropping any pending lock request. */
+  function releaseToMenus(): void {
+    flow.reset();
+    clearLockTimer();
+    lockHint.hidden = true;
+  }
+
+  function hideScreens() {
     start.hide();
     menu.close();
     map.close();
-    input.clear();
-    input.requestLock();
-    // The state flips to 'playing' when the pointer actually locks.
   }
 
-  function pause() {
-    if (state === 'start' || !session) return;
-    state = 'paused';
-    input.clear();
-    map.close();
-    menu.open();
-  }
-
-  function openMap() {
-    state = 'map';
-    input.clear();
-    if (!session) return;
-    map.open(session.hudState());
-    input.exitLock();
-  }
-
-  document.addEventListener('pointerlockchange', () => {
-    if (document.pointerLockElement === renderer.domElement) {
-      state = 'playing';
-      hud.setVisible(true);
-      menu.close();
-      map.close();
-    } else if (state === 'playing') {
-      // The browser released the pointer (usually Esc): show the pause menu.
-      pause();
+  function apply(action: LockAction) {
+    switch (action.kind) {
+      case 'none':
+        return;
+      case 'request': {
+        hideScreens();
+        lockHint.hidden = true;
+        input.clear();
+        const id = flow.currentRequest;
+        clearLockTimer();
+        lockTimer = setTimeout(() => apply(flow.lockFailed(id)), LOCK_TIMEOUT_MS);
+        input.requestLock(() => apply(flow.lockFailed(id)));
+        return;
+      }
+      case 'play':
+        clearLockTimer();
+        lockHint.hidden = true;
+        if (!session) {
+          // A lock that arrives after the match ended (results or lobby showing): give it back.
+          releaseToMenus();
+          input.exitLock();
+          return;
+        }
+        hideScreens();
+        hud.setVisible(true);
+        return;
+      case 'pause':
+        clearLockTimer();
+        lockHint.hidden = true;
+        input.clear();
+        map.close();
+        menu.open();
+        return;
+      case 'restore':
+        clearLockTimer();
+        input.clear();
+        if (action.screen === 'start') start.show();
+        else if (action.screen === 'paused') menu.open();
+        else if (session) map.open(session.hudState());
+        lockHint.textContent = LOCK_HINTS[action.screen];
+        lockHint.hidden = false;
+        return;
     }
-  });
-  document.addEventListener('pointerlockerror', () => {
-    if (state === 'playing') pause();
-  });
+  }
 
-  window.addEventListener('keydown', e => {
+  // The state flips to 'playing' only when the pointer actually locks.
+  const resume = () => apply(flow.resume());
+
+  listen(document, 'pointerlockchange', () => {
+    if (document.pointerLockElement === renderer.domElement) apply(flow.locked());
+    // The browser released the pointer while playing (usually Esc): show the pause menu.
+    else apply(flow.unlocked());
+  });
+  listen(document, 'pointerlockerror', () => apply(flow.lockFailed()));
+  // Fallback: a click on the bare canvas while a lock request is pending is a fresh user gesture.
+  listen(renderer.domElement, 'click', () => apply(flow.canvasClick()));
+
+  listen<KeyboardEvent>(window, 'keydown', e => {
+    if (flow.pending !== null) {
+      if (e.code === 'Escape') { e.preventDefault(); apply(flow.cancelPending()); }
+      else if (e.code === 'KeyM' && !e.repeat && flow.pending === 'map') { e.preventDefault(); resume(); }
+      return;
+    }
+    const state = flow.state;
     if (e.code === 'KeyM' && !e.repeat) {
-      if (state === 'playing') { e.preventDefault(); openMap(); }
-      else if (state === 'map') { e.preventDefault(); resume(); }
+      if (state === 'playing' && session) {
+        e.preventDefault();
+        flow.openMap();
+        lockHint.hidden = true;
+        input.clear();
+        map.open(session.hudState());
+        input.exitLock();
+      } else if (state === 'map') { e.preventDefault(); resume(); }
     } else if (e.code === 'Escape' && state === 'playing') {
       // Browsers normally release pointer lock on Esc themselves; this covers ones that don't.
       input.exitLock();
     } else if (e.code === 'Escape' && state === 'map') {
       e.preventDefault();
-      pause();
+      lockHint.hidden = true;
+      apply(flow.pause());
     }
   });
 
-  window.addEventListener('resize', () => {
+  listen(window, 'resize', () => {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
@@ -340,8 +423,10 @@ async function boot() {
   let fpsTime = 0, fpsFrames = 0;
   renderer.setAnimationLoop(time => {
     timer.update(time);
-    const dt = Math.min(timer.getDelta(), 0.05);
-    if (state === 'playing' && session) {
+    // GameSession sub-steps large frames itself (NetGameSession clamps its own step); this only
+    // guards against tab-switch spikes.
+    const dt = Math.min(timer.getDelta(), 0.25);
+    if (flow.state === 'playing' && session) {
       session.update(dt);
       if (input.pressed('Mouse1')) {
         const hit = terrainHitFromCamera();
@@ -359,7 +444,7 @@ async function boot() {
       const hudState = session.hudState();
       hud.setFov(camera.fov);
       hud.update(hudState, dt);
-      if (state === 'map') map.update(hudState);
+      if (flow.state === 'map' && flow.pending === null) map.update(hudState);
     }
     renderer.render(scene, camera);
 
@@ -368,6 +453,21 @@ async function boot() {
       if (settings.showFps) hud.setFps(Math.round(fpsFrames / fpsTime));
       fpsTime = 0; fpsFrames = 0;
     }
+  });
+
+  // Dev only: if Vite ever disposes this module instead of reloading the page, release
+  // listeners, the render loop and the GL context. (Without an accept() handler Vite does a
+  // full reload, which frees all of this anyway.)
+  import.meta.hot?.dispose(() => {
+    for (const t of teardown) t();
+    input.exitLock();
+    input.dispose();
+    map.dispose();
+    timer.disconnect();
+    renderer.setAnimationLoop(null);
+    renderer.dispose();
+    renderer.domElement.remove();
+    uiRoot.innerHTML = '';
   });
 }
 

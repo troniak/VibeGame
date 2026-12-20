@@ -9,7 +9,9 @@
     "Sockets may instead be empties inside the .glb named socket_muzzle, socket_grip, socket_support, socket_optic, socket_ads (socket_ads_anchor also works). Missing weapon sockets are guessed from the bounding box.",
     "Floor items have their origin at bottom-centre. The target needs meshes named part_head and part_body (renamed to part:head / part:body on load).",
     "arms: nodes arm_right and arm_left, each with its hand at the node origin (placed on the grip / support sockets). character:operator: a skinned model facing +Z with clips idle, run, sprint, crouch, jump, fall, parachute, downed, death and an empty socket_weapon (or a *RightHand bone).",
-    "If a model fails to load, a warning is logged and the procedural model is used."
+    "If a model fails to load (or takes longer than 10 s), a warning is logged and the procedural model is used.",
+    "Textures: add an entry under \"textures\" keyed by any id (e.g. ground:grass) and read it with assets.texture(id). Put image files in client/public/assets/textures/.",
+    "Texture fields: url (relative to assets/), colorSpace (\"srgb\" for colour maps, the default, or \"linear\" for normal/roughness maps), repeat (number or [u,v]), wrap (\"repeat\" default, \"clamp\" or \"mirror\"), fallback (\"#rrggbb\" flat colour used if the file is missing, fails or times out; default grey)."
   ],
   "version": 1,
   "models": {
@@ -88,5 +90,6 @@
     "weapon:thumper": {
       "url": "models/weapons/thumper.glb"
     }
-  }
+  },
+  "textures": {}
 }

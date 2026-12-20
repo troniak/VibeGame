@@ -27,19 +27,35 @@ export const smoothstep01 = (t: number) => {
  * or null when the ray misses or the hit is beyond maxT.
  */
 export function rayAabb(o: Vec3, d: Vec3, box: Aabb, maxT = Infinity): number | null {
+  // Unrolled slab test: no per-call allocation (this runs per building per pellet).
   let tMin = 0, tMax = maxT;
-  const axes: [number, number, number, number][] = [
-    [o.x, d.x, box.minX, box.maxX],
-    [o.y, d.y, box.minY, box.maxY],
-    [o.z, d.z, box.minZ, box.maxZ],
-  ];
-  for (const [oo, dd, lo, hi] of axes) {
-    if (Math.abs(dd) < 1e-12) {
-      if (oo < lo || oo > hi) return null;
-      continue;
-    }
-    let t1 = (lo - oo) / dd, t2 = (hi - oo) / dd;
-    if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+  let t1: number, t2: number, tmp: number;
+
+  if (Math.abs(d.x) < 1e-12) {
+    if (o.x < box.minX || o.x > box.maxX) return null;
+  } else {
+    t1 = (box.minX - o.x) / d.x; t2 = (box.maxX - o.x) / d.x;
+    if (t1 > t2) { tmp = t1; t1 = t2; t2 = tmp; }
+    if (t1 > tMin) tMin = t1;
+    if (t2 < tMax) tMax = t2;
+    if (tMin > tMax) return null;
+  }
+
+  if (Math.abs(d.y) < 1e-12) {
+    if (o.y < box.minY || o.y > box.maxY) return null;
+  } else {
+    t1 = (box.minY - o.y) / d.y; t2 = (box.maxY - o.y) / d.y;
+    if (t1 > t2) { tmp = t1; t1 = t2; t2 = tmp; }
+    if (t1 > tMin) tMin = t1;
+    if (t2 < tMax) tMax = t2;
+    if (tMin > tMax) return null;
+  }
+
+  if (Math.abs(d.z) < 1e-12) {
+    if (o.z < box.minZ || o.z > box.maxZ) return null;
+  } else {
+    t1 = (box.minZ - o.z) / d.z; t2 = (box.maxZ - o.z) / d.z;
+    if (t1 > t2) { tmp = t1; t1 = t2; t2 = tmp; }
     if (t1 > tMin) tMin = t1;
     if (t2 < tMax) tMax = t2;
     if (tMin > tMax) return null;
@@ -57,10 +73,11 @@ export function sampleCone(dir: Vec3, halfAngle: number, r1: number, r2: number)
   const sinT = Math.sqrt(Math.max(0, 1 - cosT * cosT));
   const phi = r2 * Math.PI * 2;
   // Orthonormal basis (u, v) perpendicular to dir.
-  const helper = Math.abs(dir.y) < 0.99 ? { x: 0, y: 1, z: 0 } : { x: 1, y: 0, z: 0 };
-  let ux = helper.y * dir.z - helper.z * dir.y;
-  let uy = helper.z * dir.x - helper.x * dir.z;
-  let uz = helper.x * dir.y - helper.y * dir.x;
+  // u = helper × dir, with helper = +Y (or +X when dir is near-vertical); expanded to avoid allocating.
+  const upHelper = Math.abs(dir.y) < 0.99;
+  let ux = upHelper ? dir.z : 0;
+  let uy = upHelper ? 0 : -dir.z;
+  let uz = upHelper ? -dir.x : dir.y;
   const ul = Math.hypot(ux, uy, uz) || 1;
   ux /= ul; uy /= ul; uz /= ul;
   const vx = dir.y * uz - dir.z * uy, vy = dir.z * ux - dir.x * uz, vz = dir.x * uy - dir.y * ux;

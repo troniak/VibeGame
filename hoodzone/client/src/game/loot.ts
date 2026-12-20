@@ -14,6 +14,15 @@ const CELL = 8;
 const REACH = 2.5;
 const SHOW_DIST = 140;
 const ANIMATE_DIST = 60;
+/** Items within this radius at a re-cull are bobbed/spun until the next re-cull (player can't cover the margin in 0.3 s). */
+const ANIMATE_LIST_DIST = ANIMATE_DIST + 8;
+const RECULL_SECONDS = 0.3;
+/** Dynamic items (kill rewards, swapped-out weapons) despawn after this long... */
+export const DYNAMIC_LIFETIME = 180;
+/** ...unless the player is this close (so loot never vanishes in front of them)... */
+export const DYNAMIC_KEEP_NEAR = 12;
+/** ...and never more than this many exist at once (oldest go first). Generated world loot never despawns. */
+export const MAX_DYNAMIC_ITEMS = 48;
 
 export interface LiveItem {
   type: 'item';
@@ -25,6 +34,10 @@ export interface LiveItem {
   obj: THREE.Object3D;
   /** The spinning/bobbing part (the ring stays on the ground). */
   spinner: THREE.Object3D;
+  /** True for kill rewards / dropped weapons, which may despawn. False for generated world loot. */
+  dynamic: boolean;
+  /** LootManager time when spawned. */
+  born: number;
 }
 
 export interface LiveContainer {
@@ -52,6 +65,11 @@ export class LootManager {
   private readonly grid = new Map<number, Interactable[]>();
   private readonly items = new Set<LiveItem>();
   private readonly containers: LiveContainer[] = [];
+  /** Dynamic items, oldest first. */
+  private readonly dynamicItems: LiveItem[] = [];
+  /** Items close enough to animate, rebuilt at every re-cull. */
+  private readonly animated: LiveItem[] = [];
+  private readonly lastPlayer = new THREE.Vector3(Infinity, 0, Infinity);
   private nextId = 1_000_000;
   private time = 0;
   private cullTimer = 0;
@@ -128,8 +146,11 @@ export class LootManager {
     }
   }
 
-  /** Put an item on the floor at (x, y, z). */
-  spawn(item: LootItem, x: number, y: number, z: number, magAmmo?: number, id = this.nextId++): LiveItem {
+  /**
+   * Put an item on the floor at (x, y, z). `dynamic` items (kill rewards, dropped weapons) are subject to the
+   * despawn policy (DYNAMIC_LIFETIME / MAX_DYNAMIC_ITEMS); world loot is not.
+   */
+  spawn(item: LootItem, x: number, y: number, z: number, magAmmo?: number, id = this.nextId++, dynamic = false): LiveItem {
     const obj = new THREE.Group();
     obj.position.set(x, y, z);
     const spinner = new THREE.Group();
@@ -156,9 +177,15 @@ export class LootManager {
       spinner.position.y = 0.3;
     }
     this.root.add(obj);
-    const live: LiveItem = { type: 'item', id, item, magAmmo, x, y, z, obj, spinner };
+    const live: LiveItem = { type: 'item', id, item, magAmmo, x, y, z, obj, spinner, dynamic, born: this.time };
     this.items.add(live);
     this.gridAdd(live);
+    const dx = x - this.lastPlayer.x, dz = z - this.lastPlayer.z;
+    if (dx * dx + dz * dz < ANIMATE_LIST_DIST * ANIMATE_LIST_DIST) this.animated.push(live);
+    if (dynamic) {
+      this.dynamicItems.push(live);
+      while (this.dynamicItems.length > MAX_DYNAMIC_ITEMS) this.removeItem(this.dynamicItems[0]);
+    }
     return live;
   }
 
@@ -173,7 +200,7 @@ export class LootManager {
   }
 
   /** Scatter items in a small fan around a point (container spill, kill rewards). */
-  scatter(items: LootItem[], x: number, y: number, z: number, startAngle = Math.random() * Math.PI * 2): void {
+  scatter(items: LootItem[], x: number, y: number, z: number, startAngle = Math.random() * Math.PI * 2, dynamic = false): void {
     items.forEach((item, i) => {
       const a = startAngle + i * (Math.PI * 2 / Math.max(3, items.length)) ;
       const r = 1.1 + (i % 2) * 0.4;
@@ -182,14 +209,42 @@ export class LootManager {
       px = Math.max(-lim, Math.min(lim, px));
       pz = Math.max(-lim, Math.min(lim, pz));
       const py = Math.max(this.island.surfaceAt(px, pz, y + 0.5), 0);
-      this.spawn(item, px, py, pz);
+      this.spawn(item, px, py, pz, undefined, undefined, dynamic);
     });
   }
 
+  /**
+   * Take an item out of the world. Instances from assets.create() share geometry/materials with the asset
+   * template (and rings/beams share this manager's geometry), so detaching is the whole disposal.
+   */
   private removeItem(live: LiveItem): void {
-    this.items.delete(live);
+    if (!this.items.delete(live)) return;
     this.gridRemove(live);
     this.root.remove(live.obj);
+    let i = this.animated.indexOf(live);
+    if (i >= 0) { this.animated[i] = this.animated[this.animated.length - 1]; this.animated.pop(); }
+    if (live.dynamic) {
+      i = this.dynamicItems.indexOf(live);
+      if (i >= 0) this.dynamicItems.splice(i, 1);
+    }
+  }
+
+  /** Number of floor items (world + dynamic). */
+  get itemCount(): number { return this.items.size; }
+  /** Number of dynamic (despawnable) floor items. */
+  get dynamicCount(): number { return this.dynamicItems.length; }
+
+  /** Despawn dynamic items older than DYNAMIC_LIFETIME that are not near the player. */
+  private despawnExpired(player: THREE.Vector3): void {
+    const keep2 = DYNAMIC_KEEP_NEAR * DYNAMIC_KEEP_NEAR;
+    for (let i = 0; i < this.dynamicItems.length;) {
+      const it = this.dynamicItems[i];
+      // Oldest first: once one is young enough, the rest are too.
+      if (this.time - it.born < DYNAMIC_LIFETIME) break;
+      const dx = it.x - player.x, dz = it.z - player.z;
+      if (dx * dx + dz * dz < keep2) { i++; continue; }
+      this.removeItem(it); // splices index i
+    }
   }
 
   // ---------- Interaction ----------
@@ -275,7 +330,7 @@ export class LootManager {
     const a = Math.random() * Math.PI * 2;
     const x = feet.x + Math.cos(a) * 0.6, z = feet.z + Math.sin(a) * 0.6;
     const y = Math.max(this.island.surfaceAt(x, z, feet.y + 0.5), 0);
-    this.spawn({ kind: 'weapon', weapon: slot.weapon, rarity: slot.rarity }, x, y, z, slot.ammoInMag);
+    this.spawn({ kind: 'weapon', weapon: slot.weapon, rarity: slot.rarity }, x, y, z, slot.ammoInMag, undefined, true);
   }
 
   /**
@@ -299,27 +354,38 @@ export class LootManager {
 
   // ---------- Per frame ----------
 
+  /**
+   * Per frame. Visibility culling, the animate list and the despawn check run every RECULL_SECONDS
+   * (walking every item); in between only the nearby items in the animate list are touched.
+   */
   update(dt: number, player: THREE.Vector3): void {
     this.time += dt;
     this.cullTimer -= dt;
-    const recull = this.cullTimer <= 0;
-    if (recull) this.cullTimer = 0.3;
-    const show2 = SHOW_DIST * SHOW_DIST, anim2 = ANIMATE_DIST * ANIMATE_DIST;
+    if (this.cullTimer <= 0) {
+      this.cullTimer = RECULL_SECONDS;
+      this.recull(player);
+    }
+    for (const it of this.animated) {
+      it.spinner.rotation.y += dt * 0.9;
+      const base = it.item.kind === 'weapon' ? 0.45 : 0.3;
+      it.spinner.position.y = base + Math.sin(this.time * 2 + it.id) * 0.06;
+    }
+  }
+
+  private recull(player: THREE.Vector3): void {
+    this.lastPlayer.copy(player);
+    this.despawnExpired(player);
+    const show2 = SHOW_DIST * SHOW_DIST, anim2 = ANIMATE_LIST_DIST * ANIMATE_LIST_DIST;
+    this.animated.length = 0;
     for (const it of this.items) {
       const dx = it.x - player.x, dz = it.z - player.z;
       const d2 = dx * dx + dz * dz;
-      if (recull) it.obj.visible = d2 < show2;
-      if (d2 < anim2) {
-        it.spinner.rotation.y += dt * 0.9;
-        const base = it.item.kind === 'weapon' ? 0.45 : 0.3;
-        it.spinner.position.y = base + Math.sin(this.time * 2 + it.id) * 0.06;
-      }
+      it.obj.visible = d2 < show2;
+      if (d2 < anim2) this.animated.push(it);
     }
-    if (recull) {
-      for (const c of this.containers) {
-        const dx = c.x - player.x, dz = c.z - player.z;
-        c.obj.visible = dx * dx + dz * dz < show2 * 1.5;
-      }
+    for (const c of this.containers) {
+      const dx = c.x - player.x, dz = c.z - player.z;
+      c.obj.visible = dx * dx + dz * dz < show2 * 1.5;
     }
   }
 }
