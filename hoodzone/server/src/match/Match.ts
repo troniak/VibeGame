@@ -19,7 +19,7 @@ import { HEALTH } from '../../../shared/src/rules';
 import {
   HitboxHistory, clampViewTick, currentSpread, raycastHitboxes, raycastWorld, shotDirections,
 } from '../../../shared/src/combat';
-import { createArsenal, deathDrops, pickUp, reloadProgress, tickArsenal } from '../../../shared/src/arsenal';
+import { BLOOM_MAX, createArsenal, deathDrops, pickUp, reloadProgress, tickArsenal } from '../../../shared/src/arsenal';
 import { inStorm, planStorm, stormAt } from '../../../shared/src/storm';
 import {
   cancelChannel, createVitals, eliminate, hit, revive, startChannel, stormTick, tickChannel, tickDowned,
@@ -415,14 +415,17 @@ export class Match implements MatchApi {
     const m = p.move;
     const activeBefore = a.active;
     const reloadingBefore = a.reloading > 0;
-    // No shooting mid-vault (Phase 1: fire is skipped while player.vaulting).
-    const { fired } = tickArsenal(a, input.dt, input, v.life === 'alive' && !m.vault);
+    // No shooting mid-vault (Phase 1: fire is skipped while player.vaulting). The automatic reload of an
+    // empty magazine waits for a plate / medkit channel to finish (main's WeaponSystem rule).
+    const healing = v.channel !== null && v.channel.kind !== 'revive';
+    const { fired, shots } = tickArsenal(a, input.dt, input, v.life === 'alive' && !m.vault, healing);
     if (v.channel) {
       // Swapping weapons cancels any channel (Phase 1: inv.select clears the channel).
       if (a.active !== activeBefore) this.cancelChannelOf(p);
       else if (v.channel.kind !== 'revive' && a.reloading > 0) {
-        // A reload and a heal never run together: an explicit reload press wins, an automatic one waits.
-        if (!reloadingBefore && pressed(BTN.reload)) this.cancelChannelOf(p);
+        // A reload and a heal never run together: a deliberate reload (R, or a fresh trigger pull on an empty
+        // magazine) cancels the heal; anything else (a trigger held through the channel) waits.
+        if (!reloadingBefore && (pressed(BTN.reload) || pressed(BTN.fire))) this.cancelChannelOf(p);
         else a.reloading = 0;
       }
     }
@@ -434,8 +437,12 @@ export class Match implements MatchApi {
         const def = WEAPONS[slot.weapon];
         const moving = m.vx * m.vx + m.vz * m.vz > 25;
         const airborne = !m.grounded && !m.swimming;
-        const spread = currentSpread(def, opts.ads, bloom, moving, airborne);
-        this.fire(p, slot.weapon, slot.rarity, spread, rewindTick);
+        // Each shot of a multi-shot step uses the bloom it was fired with.
+        let shotBloom = bloom;
+        for (let i = 0; i < shots; i++) {
+          this.fire(p, slot.weapon, slot.rarity, currentSpread(def, opts.ads, shotBloom, moving, airborne), rewindTick);
+          shotBloom = Math.min(BLOOM_MAX, shotBloom + def.bloomPerShot);
+        }
       }
     }
   }

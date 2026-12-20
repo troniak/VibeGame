@@ -10,6 +10,7 @@ import { createMoveState, eyePosition } from '../shared/src/movement';
 import { raycastWorld } from '../shared/src/combat';
 import { HEALTH } from '../shared/src/rules';
 import type { Island } from '../shared/src/island';
+import type { PropColliders } from '../shared/src/colliders';
 
 const idleBot = (id: string): BotBrain => ({
   id,
@@ -42,7 +43,7 @@ const clear = (island: Island, x: number, z: number) =>
   island.isLand(x, z) && island.heightAt(x, z) > 0.5 &&
   !island.buildings.some(b => Math.abs(x - b.x) < b.w / 2 + 3 && Math.abs(z - b.z) < b.d / 2 + 3);
 
-function openSpot(island: Island): { x: number; z: number } {
+function openSpot(island: Island, props: PropColliders | null = null): { x: number; z: number } {
   for (let x = -300; x <= 300; x += 10) for (let z = -300; z <= 300; z += 10) {
     const pts = [[x, z], [x, z - 8], [x + 2.5, z - 8]];
     if (!pts.every(([px, pz]) => clear(island, px, pz))) continue;
@@ -51,7 +52,7 @@ function openSpot(island: Island): { x: number; z: number } {
     const ok = [[x, z - 8], [x + 2.5, z - 8]].every(([px, pz]) => {
       const ty = island.surfaceAt(px, pz) + 1.0;
       const d = Math.hypot(px - x, ty - eye.y, pz - z);
-      return raycastWorld(island, eye, { x: (px - x) / d, y: (ty - eye.y) / d, z: (pz - z) / d }, d) === null;
+      return raycastWorld(island, eye, { x: (px - x) / d, y: (ty - eye.y) / d, z: (pz - z) / d }, d, props) === null;
     });
     if (ok) return { x, z };
   }
@@ -182,6 +183,34 @@ describe('Match: channels', () => {
     match.step();
     expect(a.arsenal.reloading).toBeGreaterThan(0);
   });
+
+  it('an empty auto weapon held through a plate neither reloads nor cancels it; a fresh trigger pull does', () => {
+    const { match, next, a } = staged();
+    a.arsenal.slots[0] = { weapon: 'ferret', rarity: 'worn', ammoInMag: 0 };
+    a.arsenal.ammo.light = 60;
+    // Spraying ran the magazine dry (the auto-reload started), then a plate while still holding the trigger.
+    match.pushInputs('a', [next('a', BTN.fire)]);
+    match.step();
+    expect(a.arsenal.reloading).toBeGreaterThan(0);
+    match.pushInputs('a', [next('a', BTN.plate | BTN.fire)]);
+    match.step();
+    expect(a.vitals.channel?.kind).toBe('plate');
+    expect(a.arsenal.reloading).toBe(0);
+    for (let i = 0; i < 5; i++) {
+      match.pushInputs('a', [next('a', BTN.fire)]);
+      match.step();
+      expect(a.vitals.channel?.kind).toBe('plate');
+      expect(a.arsenal.reloading).toBe(0);
+    }
+    // Release, then pull again: a deliberate reload wins over the heal (main's WeaponSystem: the trigger reloads).
+    match.pushInputs('a', [next('a', 0)]);
+    match.step();
+    match.pushInputs('a', [next('a', BTN.fire)]);
+    match.step();
+    expect(a.vitals.channel).toBeNull();
+    expect(a.arsenal.reloading).toBeGreaterThan(0);
+    expect(a.vitals.plates).toBe(3);
+  });
 });
 
 describe('Match: combat rules', () => {
@@ -210,7 +239,7 @@ describe('Match: combat rules', () => {
 
   it('Solo has no DBNO: 0 HP eliminates', () => {
     const match = makeMatch([human('a', 0), human('b', 1), human('c', 2)]);
-    const s = openSpot(match.island);
+    const s = openSpot(match.island, match.props);
     teleport(match, 'a', s.x, s.z);
     teleport(match, 'b', s.x, s.z - 8);
     match.step();
@@ -224,7 +253,7 @@ describe('Match: combat rules', () => {
 
   it('lag compensation never rewinds past MAX_REWIND_MS', () => {
     const match = makeMatch([human('a', 0), human('b', 1)]);
-    const s = openSpot(match.island);
+    const s = openSpot(match.island, match.props);
     teleport(match, 'a', s.x, s.z);
     teleport(match, 'b', s.x, s.z - 8);
     match.step();

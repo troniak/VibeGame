@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BLOOM_DECAY, BLOOM_MAX, SWAP_LOCK, createArsenal, deathDrops, pickUp, reloadProgress, tickArsenal } from '../shared/src/arsenal';
+import { BLOOM_DECAY, BLOOM_MAX, MAX_SHOTS_PER_STEP, SWAP_LOCK, createArsenal, deathDrops, pickUp, reloadProgress, tickArsenal } from '../shared/src/arsenal';
 import { BTN, TICK_SECONDS, type Arsenal, type PlayerInput, type Vitals } from '../shared/src/protocol';
 import { HEALTH } from '../shared/src/rules';
 import { AMMO_CAP, WEAPONS, fireIntervalSeconds, magazineSize, type RarityId, type WeaponId } from '../shared/src/weapons';
@@ -258,5 +258,66 @@ describe('slot requests are edge-triggered', () => {
     tickArsenal(a, TICK_SECONDS, input(0, 1), true);
     tickArsenal(a, TICK_SECONDS, input(0, 0), true);
     expect(a.active).toBe(0);
+  });
+});
+
+describe('tickArsenal: main 030522a fire-rate and channel fixes', () => {
+  const autos = (Object.keys(WEAPONS) as WeaponId[]).filter(id => WEAPONS[id].mode === 'auto');
+
+  for (const id of autos) {
+    for (const dt of [1 / 144, 1 / 60, TICK_SECONDS, 0.05]) {
+      it(`${id} fires within 2% of its rpm at dt=${dt.toFixed(4)} (cooldown carry-over)`, () => {
+        const a = armed(id);
+        a.slots[0]!.ammoInMag = 100000;
+        const steps = Math.round(10 / dt);
+        let shots = 0;
+        for (let i = 0; i < steps; i++) shots += tickArsenal(a, dt, { ...input(BTN.fire), dt }, true).shots;
+        const rpm = (shots / (steps * dt)) * 60;
+        expect(Math.abs(rpm - WEAPONS[id].rpm) / WEAPONS[id].rpm).toBeLessThan(0.02);
+      });
+    }
+  }
+
+  it('a step longer than the fire interval fires several shots (rate holds), capped per step', () => {
+    const a = armed('ferret');
+    a.slots[0]!.ammoInMag = 1000;
+    const interval = fireIntervalSeconds(WEAPONS.ferret);
+    // 2.5 intervals per step: 2 or 3 shots each step once cycling (the first step of a ready gun fires one).
+    let shots = 0;
+    for (let i = 0; i < 20; i++) shots += tickArsenal(a, interval * 2.5, input(BTN.fire), true).shots;
+    expect(shots).toBeGreaterThanOrEqual(47);
+    expect(shots).toBeLessThanOrEqual(50);
+    // A 1 s hitch while cycling fires at most MAX_SHOTS_PER_STEP and banks nothing.
+    const b = armed('ferret');
+    tickArsenal(b, TICK_SECONDS, input(BTN.fire), true);
+    const r = tickArsenal(b, 1, input(BTN.fire), true);
+    expect(r.shots).toBe(MAX_SHOTS_PER_STEP);
+    expect(r.fired).toBe(true);
+    expect(b.cooldown).toBeGreaterThanOrEqual(0);
+  });
+
+  it('idle time is not banked into a burst', () => {
+    const a = armed('ferret');
+    for (let i = 0; i < 60; i++) tickArsenal(a, TICK_SECONDS, input(0), true);
+    expect(tickArsenal(a, 0.05, input(BTN.fire), true).shots).toBe(1);
+  });
+
+  it('semi-auto weapons fire once per step even when the step is long', () => {
+    const a = armed('pocket');
+    expect(tickArsenal(a, 1, input(BTN.fire), true).shots).toBe(1);
+  });
+
+  it('no automatic reload while channelling; it starts once the channel ends', () => {
+    const a = armed('ferret');
+    a.slots[0]!.ammoInMag = 0;
+    for (let i = 0; i < 10; i++) tickArsenal(a, TICK_SECONDS, input(0), true, true);
+    expect(a.reloading).toBe(0);
+    tickArsenal(a, TICK_SECONDS, input(0), true, false);
+    expect(a.reloading).toBeGreaterThan(0);
+    // R still starts a reload during a channel (the caller decides which one wins).
+    const b = armed('ferret');
+    b.slots[0]!.ammoInMag = 0;
+    tickArsenal(b, TICK_SECONDS, input(BTN.reload), true, true);
+    expect(b.reloading).toBeGreaterThan(0);
   });
 });

@@ -273,7 +273,10 @@ export class NetGameSession implements GameSessionApi {
     const wantAds = alive && !!active && (b & BTN.ads) !== 0 && self.reload === null && !this.predictor.state.sprinting;
     this.adsT = clamp(this.adsT + (wantAds ? 1 : -1) * ADS_SPEED * dt, 0, 1);
     this.bloom = Math.max(0, this.bloom - BLOOM_DECAY * dt);
-    this.fireCooldown = Math.max(0, this.fireCooldown - dt);
+    // Same carry-over as the server's tickArsenal: while cycling, the overshoot below 0 counts toward the
+    // next shot, so the local muzzle flash / recoil keeps the server's rpm at any frame rate.
+    const wasCooling = this.fireCooldown > 0;
+    this.fireCooldown = wasCooling ? this.fireCooldown - dt : 0;
     this.lastShot += dt;
     const firing = (b & BTN.fire) !== 0;
     // Mirrors the server: firing cancels a plate/medkit/revive channel, and nothing fires mid-vault.
@@ -281,6 +284,7 @@ export class NetGameSession implements GameSessionApi {
       const def = WEAPONS[active.weapon];
       if (def.mode === 'auto' || !this.triggerHeld) this.localFire(active.weapon, active.rarity);
     }
+    this.fireCooldown = Math.max(0, this.fireCooldown);
     this.triggerHeld = firing;
     if (this.recoilDebt > 0 && this.lastShot > 0.08) {
       const step = Math.min(this.recoilDebt, Math.max(3, this.recoilDebt * 8) * dt);
@@ -312,7 +316,7 @@ export class NetGameSession implements GameSessionApi {
   /** Immediate, cosmetic feedback; the server decides hits. */
   private localFire(weapon: WeaponId, rarity: Parameters<typeof recoilFor>[1]): void {
     const def = WEAPONS[weapon];
-    this.fireCooldown = fireIntervalSeconds(def);
+    this.fireCooldown += fireIntervalSeconds(def);
     this.lastShot = 0;
     this.bloom = Math.min(BLOOM_MAX, this.bloom + def.bloomPerShot);
     const kick = recoilFor(def, rarity) * (1 - 0.25 * this.adsT);

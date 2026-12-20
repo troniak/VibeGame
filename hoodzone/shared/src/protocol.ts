@@ -190,7 +190,7 @@ export interface Arsenal {
 /*
  * arsenal.ts exports:
  *   createArsenal(): Arsenal   // starting loadout: Worn Pocket P9 + 45 light (same as Phase 1 Inventory.reset)
- *   tickArsenal(a: Arsenal, dt: number, input: PlayerInput, canFire: boolean): { fired: boolean; reloaded: boolean }
+ *   tickArsenal(a: Arsenal, dt: number, input: PlayerInput, canFire: boolean, channelling?: boolean): { fired: boolean; shots: number; reloaded: boolean }
  *       handles slot switch (input.slot), reload (BTN.reload or empty mag + fire), fire rate, fire modes, bloom decay
  *   pickUp(a: Arsenal, v: Vitals, item: LootItem): { taken: boolean; dropped: LootItem | null; leftover: LootItem | null; message: string }
  *       weapons go to an empty slot or replace the active one (dropped = the replaced weapon with its ammo kept in reserve);
