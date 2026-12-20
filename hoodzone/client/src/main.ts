@@ -20,8 +20,9 @@ import { NetGameSession } from './game/NetGameSession';
 import { NetClient } from './net/NetClient';
 import { loadIdentity, saveCallsign } from './net/identity';
 import { resolveServerUrl } from './net/serverUrl';
+import { GameAudio } from './audio/GameAudio';
 import type { MatchResult, MatchStart } from '../../shared/src/protocol';
-import type { GameSessionApi, HitKind, Quality, Settings } from './types';
+import type { GameEvents, GameSessionApi, HitKind, Quality, Settings, SoundCue } from './types';
 
 type State = 'start' | 'playing' | 'paused' | 'map';
 
@@ -105,7 +106,15 @@ async function boot() {
 
   const input = new Input(renderer.domElement);
   const hud = new Hud(uiRoot, island);
-  const events = { onHit: (kind: HitKind) => hud.hit(kind), onToast: (text: string) => hud.toast(text) };
+  const audio = new GameAudio();
+  audio.setVolume(settings.volume);
+  const events: GameEvents = {
+    onHit: (kind: HitKind) => { hud.hit(kind); audio.hit(kind); },
+    onToast: (text: string) => hud.toast(text),
+    onSound: (cue: SoundCue) => audio.play(cue),
+  };
+  // Browsers start audio suspended until a user gesture.
+  for (const ev of ['pointerdown', 'keydown'] as const) window.addEventListener(ev, () => audio.unlock(), { capture: true });
 
   // Practice (Phase 1, offline) is created on demand; online matches use NetGameSession.
   // Neither cleans its loot out of the scene, so after a match "back to lobby" reloads the page.
@@ -120,6 +129,7 @@ async function boot() {
       const qualityChanged = s.quality !== settings.quality;
       settings = s;
       session?.applySettings(s);
+      audio.setVolume(s.volume);
       if (qualityChanged) {
         world.setQuality(s.quality);
         renderer.setPixelRatio(pixelRatioFor(s.quality));
@@ -301,6 +311,7 @@ async function boot() {
       hud.setFov(camera.fov);
       hud.update(hudState, dt);
       if (state === 'map') map.update(hudState);
+      audio.update(hudState, dt, { x: camera.position.x, y: camera.position.y, z: camera.position.z, yaw: -camera.rotation.y });
     }
     renderer.render(scene, camera);
 

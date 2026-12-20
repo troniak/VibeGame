@@ -4,7 +4,8 @@
  */
 import type { Island } from '../../shared/src/island';
 import type {
-  LobbyConfig, LobbySummary, LobbyView, MatchResult, MatchStart, Mode, MoveState, PlayerInput, Snapshot, StormView, Vitals,
+  LobbyConfig, LobbySummary, LobbyView, MatchResult, MatchStart, Mode, MoveState, PlaneRoute, PlayerInput, Snapshot, StormView,
+  Vitals, Zone,
 } from '../../shared/src/protocol';
 import type { FloorLoot, LootContainer } from '../../shared/src/loot';
 import type { RarityId, WeaponId } from '../../shared/src/weapons';
@@ -85,6 +86,10 @@ export interface BotView {
   storm: StormView;
   /** Downed teammates within 60 m (Duos). */
   downedTeammates: string[];
+  /** Phase 3: 'gulag' while fighting in the arena (island is then the arena; no loot, no storm damage). */
+  zone: Zone;
+  /** Phase 3: the plane route and current route time while the bot is aboard (self.move.air === 'plane'), else null. */
+  plane: { route: PlaneRoute; t: number } | null;
 }
 export interface BotBrain {
   readonly id: string;
