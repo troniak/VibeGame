@@ -122,6 +122,20 @@ export interface HudState {
   yaw: number;
   /** Map pings placed by the player. */
   pings: { x: number; z: number }[];
+  // ---- Phase 2 (online matches only; undefined in practice mode) ----
+  /** Current safe zone and where it is heading, in world metres. */
+  storm?: { x: number; z: number; radius: number; nextX: number; nextZ: number; nextRadius: number; closing: boolean; phaseRemaining: number; circle: number; inStorm: boolean };
+  /** Downed (Duos DBNO): bleed-out 0–1 remaining, and revive progress 0–1 if a teammate is reviving. */
+  downed?: { bleed: number; revive: number | null } | null;
+  /** Name of the teammate being spectated after elimination. */
+  spectating?: string | null;
+  /** Newest first, at most ~5 lines, e.g. "Hawk ⟶ Moss (Ranger)". */
+  killFeed?: string[];
+  /** Teammates for the squad panel (Duos). */
+  squad?: { name: string; hp: number; armor: number; life: 'alive' | 'downed' | 'dead' }[];
+  /** Other players' positions for the map: teammates only. */
+  teammates?: { x: number; z: number; name: string }[];
+  teamsAlive?: number;
 }
 
 export type HitKind = 'body' | 'head' | 'armor' | 'armor-break' | 'kill';

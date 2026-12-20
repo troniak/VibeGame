@@ -1,0 +1,258 @@
+/**
+ * Quick Play and custom lobbies. Pure logic: no sockets, time comes from the injected Clock (ms).
+ * The net layer turns LobbyEvents into ServerMessages and LobbyErrors into { t: 'error' }.
+ */
+import {
+  INVITE_ALPHABET, LOBBY_SIZES, QUICK_PLAY_COUNTDOWN, QUICK_PLAY_SIZE,
+  type ErrorCode, type LobbyConfig, type LobbyMember, type LobbySummary, type LobbyView, type Mode,
+} from '../../../shared/src/protocol';
+import type { StormSpeed } from '../../../shared/src/rules';
+import type { Clock, Guest, LaunchPlan, LobbyEvents, LobbyManagerApi } from '../contracts';
+import { uniqueName } from './identity';
+import { pickBotNames } from './names';
+
+export class LobbyError extends Error {
+  constructor(readonly code: ErrorCode, message: string) {
+    super(message);
+    this.name = 'LobbyError';
+  }
+}
+
+const STORM_SPEEDS: readonly StormSpeed[] = ['relaxed', 'normal', 'fast', 'blitz'];
+const CODE_LENGTH = 6;
+const MIN_BOT_ID = 16;
+
+/** Validates an untrusted LobbyConfig and returns a clean copy (throws LobbyError('bad-message')). */
+export function validateLobbyConfig(c: unknown): LobbyConfig {
+  const bad = (why: string): never => { throw new LobbyError('bad-message', `Invalid lobby config: ${why}`); };
+  if (typeof c !== 'object' || c === null) return bad('not an object');
+  const o = c as Record<string, unknown>;
+  if (o.mode !== 'solo' && o.mode !== 'duos') bad('mode');
+  if (!LOBBY_SIZES.includes(o.maxPlayers as never)) bad('maxPlayers');
+  if (typeof o.bots !== 'boolean') bad('bots');
+  if (!STORM_SPEEDS.includes(o.stormSpeed as never)) bad('stormSpeed');
+  if (typeof o.gulag !== 'boolean') bad('gulag');
+  if (o.visibility !== 'public' && o.visibility !== 'private') bad('visibility');
+  return {
+    mode: o.mode as Mode,
+    maxPlayers: o.maxPlayers as LobbyConfig['maxPlayers'],
+    bots: o.bots as boolean,
+    stormSpeed: o.stormSpeed as StormSpeed,
+    gulag: o.gulag as boolean,
+    visibility: o.visibility as LobbyConfig['visibility'],
+  };
+}
+
+function quickPlayConfig(mode: Mode): LobbyConfig {
+  return { mode, maxPlayers: QUICK_PLAY_SIZE, bots: true, stormSpeed: 'normal', gulag: false, visibility: 'public' };
+}
+
+/** Team for the seat-th member (join order). */
+function teamOf(mode: Mode, seat: number): number {
+  return mode === 'duos' ? Math.floor(seat / 2) : seat;
+}
+
+interface Lobby {
+  id: string;
+  kind: 'quickplay' | 'custom';
+  code: string;
+  config: LobbyConfig;
+  /** Join order; members[0] is host for custom lobbies. */
+  members: Guest[];
+  /** Quick play: clock ms when it auto-launches. */
+  deadline: number | null;
+  /** Last countdown second sent with lobbyChanged. */
+  shownCountdown: number | null;
+}
+
+export class LobbyManager implements LobbyManagerApi {
+  private readonly lobbies = new Map<string, Lobby>();
+  private readonly byCode = new Map<string, Lobby>();
+  private readonly byPlayer = new Map<string, Lobby>();
+  private readonly openQuickPlay = new Map<Mode, Lobby>();
+  private nextId = 1;
+
+  constructor(private readonly events: LobbyEvents, private readonly clock: Clock, private readonly rng: () => number = Math.random) {}
+
+  quickPlay(guest: Guest, mode: Mode): LobbyView {
+    if (mode !== 'solo' && mode !== 'duos') throw new LobbyError('bad-message', 'Unknown mode');
+    let lobby = this.openQuickPlay.get(mode);
+    const current = this.byPlayer.get(guest.id);
+    if (current && current === lobby) return this.view(lobby);
+    this.leave(guest.id);
+    if (!lobby) {
+      lobby = this.newLobby('quickplay', quickPlayConfig(mode));
+      lobby.deadline = this.clock.now() + QUICK_PLAY_COUNTDOWN * 1000;
+      this.openQuickPlay.set(mode, lobby);
+    }
+    this.addMember(lobby, guest);
+    const view = this.view(lobby);
+    lobby.shownCountdown = view.countdown;
+    this.events.lobbyChanged(view);
+    if (lobby.members.length >= lobby.config.maxPlayers) this.launch(lobby, true);
+    return view;
+  }
+
+  createLobby(guest: Guest, config: LobbyConfig): LobbyView {
+    const clean = validateLobbyConfig(config);
+    this.leave(guest.id);
+    const lobby = this.newLobby('custom', clean);
+    this.addMember(lobby, guest);
+    const view = this.view(lobby);
+    this.events.lobbyChanged(view);
+    return view;
+  }
+
+  joinByCode(guest: Guest, code: string): LobbyView {
+    if (typeof code !== 'string') throw new LobbyError('bad-message', 'Invite code must be a string');
+    const lobby = this.byCode.get(code.trim().toUpperCase());
+    if (!lobby || lobby.kind !== 'custom') throw new LobbyError('not-found', 'No lobby with that code');
+    if (this.byPlayer.get(guest.id) === lobby) return this.view(lobby);
+    if (lobby.members.length >= lobby.config.maxPlayers) throw new LobbyError('full', 'That lobby is full');
+    this.leave(guest.id);
+    this.addMember(lobby, guest);
+    const view = this.view(lobby);
+    this.events.lobbyChanged(view);
+    return view;
+  }
+
+  updateConfig(playerId: string, config: LobbyConfig): LobbyView {
+    const lobby = this.requireHost(playerId);
+    const clean = validateLobbyConfig(config);
+    if (clean.maxPlayers < lobby.members.length) {
+      throw new LobbyError('bad-message', 'Lobby size is smaller than the number of players in it');
+    }
+    lobby.config = clean;
+    const view = this.view(lobby);
+    this.events.lobbyChanged(view);
+    return view;
+  }
+
+  start(playerId: string): void {
+    const lobby = this.requireHost(playerId);
+    this.launch(lobby, lobby.config.bots);
+  }
+
+  leave(playerId: string): void {
+    const lobby = this.byPlayer.get(playerId);
+    if (!lobby) return;
+    this.byPlayer.delete(playerId);
+    lobby.members = lobby.members.filter((m) => m.id !== playerId);
+    this.events.memberLeft(playerId, lobby.id);
+    if (lobby.members.length === 0) this.drop(lobby);
+    else this.events.lobbyChanged(this.view(lobby));
+  }
+
+  listPublic(): LobbySummary[] {
+    const out: LobbySummary[] = [];
+    for (const l of this.lobbies.values()) {
+      if (l.kind !== 'custom' || l.config.visibility !== 'public') continue;
+      out.push({ id: l.id, code: l.code, config: { ...l.config }, players: l.members.length, hostName: l.members[0]?.name ?? '' });
+    }
+    return out;
+  }
+
+  lobbyOf(playerId: string): LobbyView | null {
+    const lobby = this.byPlayer.get(playerId);
+    return lobby ? this.view(lobby) : null;
+  }
+
+  tick(): void {
+    for (const lobby of [...this.lobbies.values()]) {
+      if (lobby.deadline === null) continue;
+      if (this.clock.now() >= lobby.deadline) {
+        lobby.shownCountdown = 0;
+        this.events.lobbyChanged(this.view(lobby));
+        this.launch(lobby, true);
+        continue;
+      }
+      const shown = this.countdownOf(lobby);
+      if (shown !== lobby.shownCountdown) {
+        lobby.shownCountdown = shown;
+        this.events.lobbyChanged(this.view(lobby));
+      }
+    }
+  }
+
+  // ---------- internals ----------
+
+  private newLobby(kind: Lobby['kind'], config: LobbyConfig): Lobby {
+    const lobby: Lobby = {
+      id: `L${this.nextId++}`, kind, code: this.newCode(), config, members: [], deadline: null, shownCountdown: null,
+    };
+    this.lobbies.set(lobby.id, lobby);
+    this.byCode.set(lobby.code, lobby);
+    return lobby;
+  }
+
+  private newCode(): string {
+    for (;;) {
+      let code = '';
+      for (let i = 0; i < CODE_LENGTH; i++) code += INVITE_ALPHABET[Math.floor(this.rng() * INVITE_ALPHABET.length) % INVITE_ALPHABET.length];
+      if (!this.byCode.has(code)) return code;
+    }
+  }
+
+  private addMember(lobby: Lobby, guest: Guest): void {
+    const taken = new Set(lobby.members.map((m) => m.name));
+    lobby.members.push({ id: guest.id, name: uniqueName(guest.name, taken) });
+    this.byPlayer.set(guest.id, lobby);
+  }
+
+  private requireHost(playerId: string): Lobby {
+    const lobby = this.byPlayer.get(playerId);
+    if (!lobby) throw new LobbyError('not-in-lobby', 'You are not in a lobby');
+    if (lobby.kind !== 'custom' || lobby.members[0]?.id !== playerId) throw new LobbyError('not-host', 'Only the host can do that');
+    return lobby;
+  }
+
+  /** Removes the lobby from every index (members' mappings too). */
+  private drop(lobby: Lobby): void {
+    this.lobbies.delete(lobby.id);
+    this.byCode.delete(lobby.code);
+    if (this.openQuickPlay.get(lobby.config.mode) === lobby) this.openQuickPlay.delete(lobby.config.mode);
+    for (const m of lobby.members) if (this.byPlayer.get(m.id) === lobby) this.byPlayer.delete(m.id);
+  }
+
+  private launch(lobby: Lobby, fillBots: boolean): void {
+    const plan = this.plan(lobby, fillBots);
+    this.drop(lobby);
+    this.events.launch(plan);
+  }
+
+  private plan(lobby: Lobby, fillBots: boolean): LaunchPlan {
+    const { mode, maxPlayers } = lobby.config;
+    const humans = lobby.members.map((m, seat) => ({ id: m.id, name: m.name, team: teamOf(mode, seat) }));
+    const bots: LaunchPlan['bots'] = [];
+    if (fillBots) {
+      const count = Math.max(0, maxPlayers - humans.length);
+      const names = pickBotNames(count, new Set(humans.map((h) => h.name)), this.rng);
+      const idBase = `bot-${lobby.id}-`;
+      const digits = Math.max(1, MIN_BOT_ID - idBase.length);
+      // Seats continue after the humans: in Duos the first bot completes a half-filled human team.
+      for (let i = 0; i < count; i++) {
+        bots.push({
+          id: idBase + String(i).padStart(digits, '0'),
+          name: names[i],
+          team: teamOf(mode, humans.length + i),
+        });
+      }
+    }
+    return { lobbyId: lobby.id, config: { ...lobby.config }, humans, bots };
+  }
+
+  private countdownOf(lobby: Lobby): number | null {
+    if (lobby.deadline === null) return null;
+    return Math.max(0, Math.ceil((lobby.deadline - this.clock.now()) / 1000));
+  }
+
+  private view(lobby: Lobby): LobbyView {
+    const members: LobbyMember[] = lobby.members.map((m, seat) => ({
+      id: m.id,
+      name: m.name,
+      team: teamOf(lobby.config.mode, seat),
+      host: lobby.kind === 'custom' && seat === 0,
+    }));
+    return { id: lobby.id, kind: lobby.kind, code: lobby.code, config: { ...lobby.config }, members, countdown: this.countdownOf(lobby) };
+  }
+}
