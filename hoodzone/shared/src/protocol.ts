@@ -177,6 +177,11 @@ export interface Arsenal {
   bloom: number;
   /** For semi/pump/bolt weapons: fire needs a fresh press. */
   triggerHeld: boolean;
+  /**
+   * Last slot the client asked for. A slot request is acted on only when it changes, so a
+   * server-side switch (pickup into an empty slot) is not undone by inputs still in flight.
+   */
+  requestedSlot?: 0 | 1;
 }
 /*
  * arsenal.ts exports:
@@ -331,6 +336,11 @@ export interface MatchResult {
   /** Ids of the winning team. */
   winners: string[];
   winnerNames: string[];
+  /**
+   * Set when the server ended the match because of an internal error: there is no real result (placement is
+   * last, no winners). Optional, so older clients simply show the neutral result.
+   */
+  aborted?: boolean;
 }
 
 // ---------- Messages ----------

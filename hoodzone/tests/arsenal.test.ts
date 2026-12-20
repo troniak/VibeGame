@@ -245,3 +245,18 @@ describe('deathDrops', () => {
     expect(deathDrops(a, vitals())).toEqual([]);
   });
 });
+
+describe('slot requests are edge-triggered', () => {
+  it('a pickup into an empty slot is not undone by inputs still asking for the old slot', () => {
+    const a = createArsenal();
+    tickArsenal(a, TICK_SECONDS, input(0, 0), true);
+    pickUp(a, vitals(), { kind: 'weapon', weapon: 'ranger', rarity: 'worn' });
+    expect(a.active).toBe(1);
+    for (let i = 0; i < 5; i++) tickArsenal(a, TICK_SECONDS, input(0, 0), true);
+    expect(a.active).toBe(1);
+    // A fresh request still switches, both ways.
+    tickArsenal(a, TICK_SECONDS, input(0, 1), true);
+    tickArsenal(a, TICK_SECONDS, input(0, 0), true);
+    expect(a.active).toBe(0);
+  });
+});

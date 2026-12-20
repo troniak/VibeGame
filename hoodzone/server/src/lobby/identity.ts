@@ -1,6 +1,18 @@
+import { createHash } from 'node:crypto';
 import { CALLSIGN_RE, PLAYER_ID_RE, PROTOCOL_VERSION } from '../../../shared/src/protocol';
 
 const MAX_NAME = 16;
+/** Server-made bot ids start with this (see LobbyManager); a guest may not claim one. */
+export const BOT_ID_PREFIX = 'bot-';
+
+/**
+ * Public id for a guest's secret (persistent) id: 32 hex chars, so it fits PLAYER_ID_RE and can never
+ * look like a bot id. Lobby views and snapshots should carry this, never the secret, so seeing someone
+ * in a lobby or match does not let you send their `hello` and take over their session.
+ */
+export function publicPlayerId(secretId: string): string {
+  return createHash('sha256').update(`hoodzone-guest:${secretId}`).digest('hex').slice(0, 32);
+}
 
 /** Trims and collapses runs of whitespace to a single space. */
 export function cleanName(name: string): string {
@@ -13,6 +25,8 @@ export function validateHello(msg: unknown): { id: string; name: string } | null
   const m = msg as Record<string, unknown>;
   if (m.t !== 'hello' || m.v !== PROTOCOL_VERSION) return null;
   if (typeof m.id !== 'string' || !PLAYER_ID_RE.test(m.id)) return null;
+  // Bot ids are predictable (bot-<lobbyId>-…); a guest claiming one would collide with a bot in the match.
+  if (m.id.toLowerCase().startsWith(BOT_ID_PREFIX)) return null;
   if (typeof m.name !== 'string') return null;
   const name = cleanName(m.name);
   if (!CALLSIGN_RE.test(name)) return null;

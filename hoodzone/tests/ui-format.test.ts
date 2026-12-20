@@ -1,9 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import { formatClock, killFeedLine, newFeedLines, stormStatus } from '../client/src/ui/Hud';
-import { placementText, resultTitle } from '../client/src/ui/ResultsScreen';
+import { placementText, resultTitle, winnersLabel } from '../client/src/ui/ResultsScreen';
 import { callsignError, cleanInviteCode, countdownText, describeConfig } from '../client/src/ui/LobbyScreen';
 import { chooseClip, modelYaw } from '../client/src/game/RemotePlayers';
-import { DEFAULT_LOBBY_CONFIG } from '../shared/src/protocol';
+import { buttonsFromInput, netMoveOptions } from '../client/src/game/NetGameSession';
+import { BTN, DEFAULT_LOBBY_CONFIG, DOWNED_SPEED_SCALE } from '../shared/src/protocol';
 
 describe('formatClock', () => {
   it('formats minutes and seconds', () => {
@@ -54,6 +55,44 @@ describe('results', () => {
   it('titles', () => {
     expect(resultTitle(1)).toBe('You own the block');
     expect(resultTitle(20)).toBe('Eliminated');
+  });
+  it('labels the winners by mode', () => {
+    expect(winnersLabel(2, true, 'duos')).toBe('Winning squad: ');
+    expect(winnersLabel(2, false, 'duos')).toBe('Winning squad: ');
+    expect(winnersLabel(1, true, 'solo')).toBe('Winner: ');
+    expect(winnersLabel(1, false, 'solo')).toBe('Winner: ');
+  });
+});
+
+describe('online key bindings', () => {
+  const held = (...codes: string[]) => buttonsFromInput({ down: c => codes.includes(c) });
+  it('maps plate X/4, medkit H/5, interact/revive F/E', () => {
+    expect(held('KeyX')).toBe(BTN.plate);
+    expect(held('Digit4')).toBe(BTN.plate);
+    expect(held('KeyH')).toBe(BTN.medkit);
+    expect(held('Digit5')).toBe(BTN.medkit);
+    expect(held('KeyF')).toBe(BTN.interact);
+    expect(held('KeyE')).toBe(BTN.interact);
+  });
+  it('keeps the new binds off the existing ones', () => {
+    // Slots 1/2, Q, reload R, crouch C, movement and jump don't produce item/interact bits.
+    const other = held('Digit1', 'Digit2', 'KeyQ', 'KeyR', 'KeyC', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'ShiftLeft', 'KeyM');
+    expect(other & (BTN.plate | BTN.medkit | BTN.interact)).toBe(0);
+    expect(other & BTN.reload).toBe(BTN.reload);
+    expect(other & BTN.crouch).toBe(BTN.crouch);
+  });
+  it('does not crouch on Ctrl (Ctrl+W closes the tab)', () => {
+    expect(held('ControlLeft')).toBe(0);
+  });
+});
+
+describe('prediction move options', () => {
+  it('match the server: ADS from the button, sprint allowed while reloading, slowed while channelling', () => {
+    expect(netMoveOptions({ life: 'alive', channel: null }, BTN.ads)).toEqual({ ads: true, speedScale: 1, canSprint: true });
+    expect(netMoveOptions({ life: 'alive', channel: null }, 0)).toEqual({ ads: false, speedScale: 1, canSprint: true });
+    const ch = { kind: 'plate' as const, t: 0, total: 2, targetId: null };
+    expect(netMoveOptions({ life: 'alive', channel: ch }, 0)).toEqual({ ads: false, speedScale: 0.55, canSprint: false });
+    expect(netMoveOptions({ life: 'downed', channel: null }, BTN.ads)).toEqual({ ads: false, speedScale: DOWNED_SPEED_SCALE, canSprint: false });
   });
 });
 

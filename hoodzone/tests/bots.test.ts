@@ -215,7 +215,7 @@ describe('bot brain', () => {
     expect(inp.buttons & BTN.plate).toBeTruthy();
 
     const b2 = createBotBrain('bot-b', 12, 0.5);
-    const e = enemy('e1', SPOT.x + 200, SPOT.z, 2); // visible but out of range
+    const e = enemy('e1', SPOT.x, SPOT.z - 200, 2); // visible, in front (bot faces north), but out of range
     expect(b2.think(view(150, s, { players: [e] })).buttons & BTN.plate).toBe(0);
     // Still none 2 s after the enemy is gone; plating again after 3 s.
     expect(b2.think(view(150 + 60, s)).buttons & BTN.plate).toBe(0);

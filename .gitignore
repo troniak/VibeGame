@@ -5,3 +5,4 @@ dist/
 .local/
 .openai/
 AGENTS.md
+.claude/worktrees/

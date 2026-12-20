@@ -10,8 +10,8 @@ import * as THREE from 'three';
 import type { Island } from '../../../shared/src/island';
 import type { LootLayout } from '../../../shared/src/loot';
 import {
-  BTN, DOWNED_SPEED_SCALE, INTERP_DELAY_MS, REVIVE_RANGE,
-  type EntitySnap, type MatchEvent, type MatchStart, type MoveOptions, type PlayerInput, type Snapshot,
+  BTN, DOWNED_SPEED_SCALE, INTERP_DELAY_MS, REVIVE_RANGE, REVIVE_SECONDS,
+  type EntitySnap, type MatchEvent, type MatchResult, type MatchStart, type MoveOptions, type PlayerInput, type Snapshot, type Vitals,
 } from '../../../shared/src/protocol';
 import { currentSpread, lookDirection } from '../../../shared/src/combat';
 import { inStorm } from '../../../shared/src/storm';
@@ -20,6 +20,7 @@ import type { NetClient } from '../net/NetClient';
 import { Predictor } from '../net/prediction';
 import { SnapshotBuffer } from '../net/interpolation';
 import type { AssetManagerApi, GameEvents, GameSessionApi, HitKind, HudState, InputApi, Settings, WeaponSlotView } from '../types';
+import { killFeedLine } from '../ui/Hud';
 import { StormWall } from '../world/StormWall';
 import { ShotEffects } from './effects';
 import { LootManager } from './loot';
@@ -35,6 +36,40 @@ const BLOOM_MAX = 8;
 const MAX_PINGS = 3;
 const PING_TOGGLE_RADIUS = 15;
 const KILL_FEED_MAX = 5;
+/** Must match server/src/match/Match.ts CHANNEL_SPEED (movement while plating / healing / reviving). */
+const CHANNEL_SPEED = 0.55;
+/** Accumulated wheel delta (about pixels) for one weapon swap, so trackpads don't swap every frame. */
+const WHEEL_SWAP_THRESHOLD = 50;
+const WHEEL_IDLE_RESET = 0.2;
+
+/**
+ * Held keys → PlayerInput.buttons. Plate X / 4, medkit H / 5, interact + revive F / E; 1 / 2 / Q / wheel
+ * switch slots elsewhere. Crouch is C only: Ctrl would turn Ctrl+W (crouch + forward) into closing the tab.
+ */
+export function buttonsFromInput(input: Pick<InputApi, 'down'>): number {
+  let b = 0;
+  if (input.down('KeyW') || input.down('ArrowUp')) b |= BTN.forward;
+  if (input.down('KeyS') || input.down('ArrowDown')) b |= BTN.back;
+  if (input.down('KeyA') || input.down('ArrowLeft')) b |= BTN.left;
+  if (input.down('KeyD') || input.down('ArrowRight')) b |= BTN.right;
+  if (input.down('Space')) b |= BTN.jump;
+  if (input.down('ShiftLeft') || input.down('ShiftRight')) b |= BTN.sprint;
+  if (input.down('KeyC')) b |= BTN.crouch;
+  if (input.down('Mouse0')) b |= BTN.fire;
+  if (input.down('Mouse2')) b |= BTN.ads;
+  if (input.down('KeyR')) b |= BTN.reload;
+  if (input.down('KeyF') || input.down('KeyE')) b |= BTN.interact;
+  if (input.down('KeyX') || input.down('Digit4')) b |= BTN.plate;
+  if (input.down('KeyH') || input.down('Digit5')) b |= BTN.medkit;
+  return b;
+}
+
+/** Mirrors the server's MoveOptions (Match.applyInput) exactly; any difference mispredicts every input. */
+export function netMoveOptions(v: Pick<Vitals, 'life' | 'channel'>, buttons: number): MoveOptions {
+  if (v.life === 'downed') return { ads: false, speedScale: DOWNED_SPEED_SCALE, canSprint: false };
+  const channel = v.channel !== null;
+  return { ads: (buttons & BTN.ads) !== 0, speedScale: channel ? CHANNEL_SPEED : 1, canSprint: !channel };
+}
 
 export interface NetGameSessionOptions {
   scene: THREE.Scene;
@@ -65,6 +100,10 @@ export class NetGameSession implements GameSessionApi {
   private yaw = 0;
   private pitch = 0;
   private slot: 0 | 1 = 0;
+  /** Slot last sent to the server, the input seq that first carried it, and the server's last reported active slot. */
+  private sentSlot: 0 | 1 = 0;
+  private slotRequestSeq = 0;
+  private serverActive: 0 | 1 = 0;
   private adsT = 0;
   private bloom = 0;
   private fireCooldown = 0;
@@ -79,6 +118,11 @@ export class NetGameSession implements GameSessionApi {
   private readonly killFeed: string[] = [];
   private readonly pings: { x: number; z: number }[] = [];
   private remoteView: EntitySnap[] = [];
+  /** Seconds since a teammate started reviving us (the server only says who; progress is timed locally). */
+  private reviveT = 0;
+  private wheelAccum = 0;
+  private wheelIdle = 0;
+  private disposed = false;
   private unsubscribe: () => void;
   private readonly tmp = new THREE.Vector3();
   private readonly tmp2 = new THREE.Vector3();
@@ -106,11 +150,8 @@ export class NetGameSession implements GameSessionApi {
 
   // ---------- Snapshots ----------
 
-  private moveOptions(s: Snapshot): MoveOptions {
-    const v = s.self.vitals;
-    if (v.life === 'downed') return { ads: false, speedScale: DOWNED_SPEED_SCALE, canSprint: false };
-    const channel = v.channel !== null;
-    return { ads: this.adsT > 0.5, speedScale: channel ? 0.55 : 1, canSprint: !channel && s.self.reload === null };
+  private moveOptions(s: Snapshot, buttons: number): MoveOptions {
+    return netMoveOptions(s.self.vitals, buttons);
   }
 
   private onSnapshot(snap: Snapshot): void {
@@ -122,8 +163,12 @@ export class NetGameSession implements GameSessionApi {
       this.yaw = snap.self.move.yaw;
       this.pitch = snap.self.move.pitch;
       this.slot = snap.self.active;
+      this.serverActive = snap.self.active;
     } else {
-      this.predictor.reconcile(snap.self, this.moveOptions(snap));
+      // Adopt a server-side switch (pickup into an empty slot) once the server has seen our latest slot request.
+      if (snap.self.active !== this.serverActive && snap.self.ack >= this.slotRequestSeq) this.slot = snap.self.active;
+      this.serverActive = snap.self.active;
+      this.predictor.reconcile(snap.self, this.moveOptions(snap, this.opts.input.down('Mouse2') ? BTN.ads : 0));
     }
     for (const id of snap.lootRemoved) this.loot.removeById(id);
     for (const c of snap.containersOpened) this.loot.openById(c, false);
@@ -145,8 +190,8 @@ export class NetGameSession implements GameSessionApi {
     switch (ev.type) {
       case 'kill': {
         this.lifeById.set(ev.victim, 'dead');
-        const how = ev.cause === 'weapon' && ev.weapon ? ` (${WEAPONS[ev.weapon].name})` : ev.cause === 'storm' ? ' (storm)' : ev.cause === 'bleed' ? ' (bled out)' : ev.cause === 'fall' ? ' (fall)' : '';
-        this.pushFeed(ev.killer ? `${this.name(ev.killer)} ⟶ ${this.name(ev.victim)}${how}` : `${this.name(ev.victim)} was eliminated${how}`);
+        const how = ev.weapon ? WEAPONS[ev.weapon].name : null;
+        this.pushFeed(killFeedLine(ev.killer ? this.name(ev.killer) : null, this.name(ev.victim), how, ev.cause));
         if (ev.victim === this.selfId) events.onToast('You were eliminated');
         else if (ev.killer === this.selfId) events.onToast(`Eliminated ${this.name(ev.victim)}`);
         break;
@@ -167,7 +212,7 @@ export class NetGameSession implements GameSessionApi {
         break;
       }
       case 'damaged':
-        events.onHit('body');
+        // Damage taken. The hitmarker is for hits we land, so it is not shown here.
         break;
       case 'toast':
         events.onToast(ev.text);
@@ -205,27 +250,20 @@ export class NetGameSession implements GameSessionApi {
     // Slots.
     if (input.pressed('Digit1')) this.slot = 0;
     if (input.pressed('Digit2')) this.slot = 1;
-    if (input.pressed('KeyQ') || Math.abs(input.consumeWheel()) > 0) this.slot = this.slot === 0 ? 1 : 0;
+    const wheel = input.consumeWheel();
+    if (wheel !== 0) { this.wheelIdle = 0; this.wheelAccum += wheel; }
+    else if ((this.wheelIdle += dt) >= WHEEL_IDLE_RESET) this.wheelAccum = 0;
+    let swap = input.pressed('KeyQ');
+    if (Math.abs(this.wheelAccum) >= WHEEL_SWAP_THRESHOLD) { this.wheelAccum = 0; swap = true; }
+    if (swap) this.slot = this.slot === 0 ? 1 : 0;
     if (!self.slots[this.slot]) this.slot = self.slots[0] ? 0 : 1;
 
-    let b = 0;
-    if (input.down('KeyW') || input.down('ArrowUp')) b |= BTN.forward;
-    if (input.down('KeyS') || input.down('ArrowDown')) b |= BTN.back;
-    if (input.down('KeyA') || input.down('ArrowLeft')) b |= BTN.left;
-    if (input.down('KeyD') || input.down('ArrowRight')) b |= BTN.right;
-    if (input.down('Space')) b |= BTN.jump;
-    if (input.down('ShiftLeft') || input.down('ShiftRight')) b |= BTN.sprint;
-    if (input.down('KeyC') || input.down('ControlLeft')) b |= BTN.crouch;
-    if (input.down('Mouse0')) b |= BTN.fire;
-    if (input.down('Mouse2')) b |= BTN.ads;
-    if (input.down('KeyR')) b |= BTN.reload;
-    if (input.down('KeyF') || input.down('KeyE')) b |= BTN.interact;
-    if (input.down('KeyX') || input.down('Digit4')) b |= BTN.plate;
-    if (input.down('KeyH') || input.down('Digit5')) b |= BTN.medkit;
+    let b = buttonsFromInput(input);
     if (!alive && !downed) b = 0;
 
     const partial: Omit<PlayerInput, 'seq'> = { dt, buttons: b, yaw: this.yaw, pitch: this.pitch, slot: this.slot, viewTick: this.viewTick };
-    const msg = this.predictor.createInput(partial, this.moveOptions(snap));
+    const msg = this.predictor.createInput(partial, this.moveOptions(snap, b));
+    if (this.slot !== this.sentSlot) { this.sentSlot = this.slot; this.slotRequestSeq = msg.seq; }
     net.send({ t: 'input', inputs: [msg] });
 
     // ADS blend and local fire feedback.
@@ -236,7 +274,8 @@ export class NetGameSession implements GameSessionApi {
     this.fireCooldown = Math.max(0, this.fireCooldown - dt);
     this.lastShot += dt;
     const firing = (b & BTN.fire) !== 0;
-    if (alive && active && firing && self.reload === null && self.vitals.channel === null && this.fireCooldown <= 0 && active.ammoInMag > 0) {
+    // Mirrors the server: firing cancels a plate/medkit/revive channel, and nothing fires mid-vault.
+    if (alive && active && firing && self.reload === null && !this.predictor.state.vault && this.fireCooldown <= 0 && active.ammoInMag > 0) {
       const def = WEAPONS[active.weapon];
       if (def.mode === 'auto' || !this.triggerHeld) this.localFire(active.weapon, active.rarity);
     }
@@ -296,11 +335,12 @@ export class NetGameSession implements GameSessionApi {
     const sample = this.buffer.sample(net.serverNow() - INTERP_DELAY_MS);
     this.viewTick = sample.viewTick;
     this.remoteView = sample.entities.filter(e => e.id !== this.selfId);
-    this.remotes.update(this.remoteView, dt, camera);
-
     const snap = this.latest;
     const spectating = snap?.self.spectating ?? null;
     const watched = spectating ? this.remoteView.find(e => e.id === spectating) : undefined;
+    // The spectate camera sits in the watched teammate's head: don't draw their body around it.
+    this.remotes.update(watched ? this.remoteView.filter(e => e !== watched) : this.remoteView, dt, camera);
+    this.reviveT = snap?.self.vitals.life === 'downed' && snap.self.vitals.revivedBy ? this.reviveT + dt : 0;
     camera.rotation.order = 'YXZ';
     if (watched) {
       camera.position.set(watched.x, watched.y + (watched.crouching ? 1.1 : 1.65), watched.z);
@@ -388,12 +428,14 @@ export class NetGameSession implements GameSessionApi {
       spread: def ? currentSpread(def, this.adsT > 0.5, this.bloom, Math.hypot(st.vx, st.vz) > 5, !st.grounded) : 0,
       x: px, z: pz,
       yaw: watched ? watched.yaw : this.yaw,
-      storm: { ...storm, inStorm: !inStorm(storm, px, pz) ? false : true },
-      downed: v.life === 'downed' ? { bleed: v.downedHp / 100, revive: null } : null,
+      storm: { ...storm, inStorm: inStorm(storm, px, pz) },
+      downed: v.life === 'downed'
+        ? { bleed: v.downedHp / 100, revive: v.revivedBy ? Math.min(1, this.reviveT / REVIVE_SECONDS) : null }
+        : null,
       spectating: watched ? watched.name : null,
       killFeed: [...this.killFeed],
       squad: this.opts.start.config.mode === 'duos' ? squad : [],
-      teammates: mates.map(m => ({ x: m.x, z: m.z, name: m.name })),
+      teammates: mates.filter(m => m.life !== 'dead').map(m => ({ x: m.x, z: m.z, name: m.name })),
       teamsAlive: snap.teamsAlive,
     };
   }
@@ -407,12 +449,31 @@ export class NetGameSession implements GameSessionApi {
 
   applySettings(s: Settings): void { this.settings = s; }
 
-  /** Remove everything this session added to the scene. */
+  /**
+   * Out of the match with nobody left to spectate (Solo, or the whole squad is gone), as a provisional
+   * result: the server only sends matchEnd when the match finishes, which can be many minutes later.
+   * Placement = teams still alive + 1. Null while alive, downed or spectating a teammate.
+   */
+  eliminatedResult(): MatchResult | null {
+    const snap = this.latest;
+    if (!snap || snap.self.vitals.life !== 'dead' || snap.self.spectating) return null;
+    return { placement: snap.teamsAlive + 1, kills: snap.self.kills, winners: [], winnerNames: [] };
+  }
+
+  /** Remove everything this session added to the scene and stop listening to the server. Idempotent. */
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
     this.unsubscribe();
     this.remotes.dispose();
     this.storm.dispose();
-    this.opts.scene.remove(this.storm.root);
+    this.loot.dispose();
+    this.effects.dispose();
     this.viewmodel.setWeapon(null);
+    // ViewModel has no dispose(): take its holder (muzzle light) off the camera so the next session's
+    // viewmodel isn't drawn next to a stale one. Arm/weapon materials are shared with AssetManager templates.
+    this.opts.camera.getObjectByName('viewmodel')?.removeFromParent();
+    this.latest = null;
+    this.remoteView = [];
   }
 }

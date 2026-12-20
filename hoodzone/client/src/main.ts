@@ -108,10 +108,14 @@ async function boot() {
   const events = { onHit: (kind: HitKind) => hud.hit(kind), onToast: (text: string) => hud.toast(text) };
 
   // Practice (Phase 1, offline) is created on demand; online matches use NetGameSession.
-  // Neither cleans its loot out of the scene, so after a match "back to lobby" reloads the page.
+  // An online session is disposed (scene objects, GPU resources, net listeners) as soon as the match
+  // ends or is left, so the next match starts clean without a page reload. Practice is not disposable,
+  // so leaving practice still reloads the page (pause menu → Restart).
   let session: GameSessionApi | null = null;
   let netSession: NetGameSession | null = null;
   let currentStart: MatchStart | null = null;
+  /** True while the provisional "eliminated" results are up (Solo, or the whole squad is out). */
+  let eliminatedShown = false;
 
   let state: State = 'start';
   const map = new MapOverlay(uiRoot, island, (x, z) => session?.togglePing(x, z));
@@ -166,10 +170,14 @@ async function boot() {
     if (typeof WebSocket === 'undefined') { lobby.setStatus('offline', 'This browser has no WebSocket support'); return; }
     const n = new NetClient(serverUrl, identity);
     net = n;
-    n.onStatus(st => lobby.setStatus(st, st === 'offline' ? 'Game server unreachable. Practice still works.' : undefined));
+    n.onStatus(st => {
+      lobby.setStatus(st, st === 'offline' ? 'Game server unreachable. Practice still works.' : undefined);
+      // The server drops a player from the match when the socket closes, so a reconnect can't resume it.
+      if (st !== 'online' && netSession) abortOnline('Lost connection to the game server.');
+    });
     n.on('welcome', m => lobby.setIdentity(m.name));
-    n.on('lobby', m => { inLobby = true; lobby.setLobby(m.lobby, identity.id); });
-    n.on('lobbyLeft', () => { inLobby = false; lobby.setLobby(null, identity.id); });
+    n.on('lobby', m => { inLobby = true; lobby.setLobby(m.lobby, n.welcome?.id ?? identity.id); });
+    n.on('lobbyLeft', () => { inLobby = false; lobby.setLobby(null, n.welcome?.id ?? identity.id); });
     n.on('lobbyList', m => lobby.setLobbyList(m.lobbies));
     n.on('error', m => (netSession ? hud.toast(m.message) : lobby.showError(m.message)));
     n.on('matchStart', m => startOnline(m.start));
@@ -204,16 +212,63 @@ async function boot() {
     start.show();
   }
 
-  function endOnline(result: MatchResult): void {
-    const m = currentStart;
+  /** Dispose the online session (Three.js objects, snapshot listener) and release the pointer. */
+  function teardownOnline(): void {
     state = 'start';
     input.clear();
     input.exitLock();
     menu.close();
     map.close();
+    start.hide();
+    netSession?.dispose();
+    if (session === netSession) session = null;
+    netSession = null;
+    eliminatedShown = false;
+  }
+
+  function showLobby(): void {
+    results.hide();
+    hud.setVisible(false);
+    inLobby = false;
+    lobby.setLobby(null, net?.welcome?.id ?? identity.id);
+    lobby.show();
+    if (!net) connectNet();
+  }
+
+  function showResults(result: MatchResult, provisional: boolean): void {
+    const m = currentStart;
     const teams = m ? new Set(m.players.map(p => p.team)).size : undefined;
     const selfName = m?.players.find(p => p.id === m.selfId)?.name;
-    results.show(result, { onLobby: () => location.reload(), onPractice: () => location.reload(), teams, mode: m?.config.mode, selfName });
+    // Provisional (eliminated, match still running): either button leaves the match first.
+    const leave = () => { if (provisional && netSession) { net?.send({ t: 'leaveMatch' }); teardownOnline(); } };
+    results.show(result, {
+      onLobby: () => { leave(); showLobby(); },
+      onPractice: () => { leave(); startPractice(); },
+      teams, mode: m?.config.mode, selfName, selfId: m?.selfId, provisional,
+    });
+  }
+
+  function endOnline(result: MatchResult): void {
+    if (!netSession) return;
+    teardownOnline();
+    showResults(result, false);
+  }
+
+  /** Eliminated with no teammate to watch: show the result now instead of a frozen view until matchEnd. */
+  function showEliminated(result: MatchResult): void {
+    eliminatedShown = true;
+    state = 'start';
+    input.clear();
+    input.exitLock();
+    menu.close();
+    map.close();
+    showResults(result, true);
+  }
+
+  function abortOnline(message: string): void {
+    teardownOnline();
+    showLobby();
+    lobby.showError(message);
   }
 
   function resume() {
@@ -294,6 +349,10 @@ async function boot() {
       }
     }
     input.endFrame();
+    if (netSession && !eliminatedShown) {
+      const out = netSession.eliminatedResult();
+      if (out) showEliminated(out);
+    }
     session?.render(dt);
     world.update(dt, camera.position);
     if (session) {

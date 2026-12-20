@@ -57,6 +57,7 @@ export class ShotEffects {
   }
 
   tracer(from: THREE.Vector3, to: THREE.Vector3): void {
+    if (!this.tracers.length) return;
     const t = this.tracers[this.nextTracer++ % this.tracers.length];
     // Start the visible streak a little ahead of the muzzle so it doesn't smear over the viewmodel.
     const dir = to.clone().sub(from);
@@ -73,6 +74,7 @@ export class ShotEffects {
 
   /** A small puff at a bullet impact. Colour: dust for terrain, sparks for hits. */
   impact(point: THREE.Vector3, color = 0xcfc6b5, size = 0.4): void {
+    if (!this.puffs.length) return;
     const p = this.puffs[this.nextPuff++ % this.puffs.length];
     p.sprite.position.copy(point);
     p.mat.color.setHex(color);
@@ -81,6 +83,15 @@ export class ShotEffects {
     p.sprite.scale.setScalar(size * 0.4);
     p.mat.opacity = 0.9;
     p.sprite.visible = true;
+  }
+
+  /** Remove from the scene and free the pooled geometry/materials (the shared glow texture stays). */
+  dispose(): void {
+    this.root.removeFromParent();
+    for (const t of this.tracers) { t.line.geometry.dispose(); t.mat.dispose(); }
+    for (const p of this.puffs) p.mat.dispose();
+    this.tracers.length = 0;
+    this.puffs.length = 0;
   }
 
   update(dt: number): void {

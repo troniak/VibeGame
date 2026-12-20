@@ -3,7 +3,7 @@
  * ping/pong RTT + server clock estimate, reconnect with backoff (lobby phase only).
  * DOM-free; WebSocket and the clock are injectable for tests.
  */
-import { PROTOCOL_VERSION, type ClientMessage, type ServerMessage } from '../../../shared/src/protocol';
+import { PROTOCOL_VERSION, type ClientMessage, type PlayerInput, type ServerMessage } from '../../../shared/src/protocol';
 import type { Identity } from './identity';
 
 export type NetStatus = 'connecting' | 'online' | 'offline';
@@ -36,6 +36,15 @@ const OPEN = 1;
 const PING_SAMPLES = 9;
 /** Errors after which reconnecting cannot help. */
 const FATAL_ERRORS = new Set(['bad-hello', 'version']);
+/**
+ * Input messages go out at most this often (ms); inputs made in between are batched into one message.
+ * The game makes one input per rendered frame, and at 144-240 Hz one message each would exceed the
+ * server's per-connection rate limit (120 msg/s), which drops inputs and then closes the socket.
+ * 80 Hz lets a 60 Hz display send every frame immediately while staying well under the limit.
+ */
+export const INPUT_SEND_INTERVAL_MS = 1000 / 80;
+/** Most inputs per message (server: validate.ts MAX_INPUT_BATCH). */
+export const MAX_INPUTS_PER_MESSAGE = 30;
 
 type AnyHandler = (msg: ServerMessage) => void;
 
@@ -65,6 +74,9 @@ export class NetClient {
   private hasOffset = false;
   private samples: { rtt: number; offset: number }[] = [];
   private connectPromise: Promise<void> | null = null;
+  private inputQueue: PlayerInput[] = [];
+  private lastInputSendAt = -Infinity;
+  private inputTimer: ReturnType<typeof setTimeout> | null = null;
   private resolveConnect: (() => void) | null = null;
   private rejectConnect: ((e: Error) => void) | null = null;
 
@@ -91,13 +103,52 @@ export class NetClient {
     return this.connectPromise;
   }
 
-  /** Sends a message if the socket is open; returns whether it was sent. */
+  /**
+   * Sends a message if the socket is open; returns whether it was sent (or, for 'input', queued).
+   * Input messages are coalesced: at most one goes out per INPUT_SEND_INTERVAL_MS, carrying every input
+   * made since the last one, in order.
+   */
   send(msg: ClientMessage): boolean {
     const ws = this.ws;
     if (!ws || ws.readyState !== OPEN) return false;
     if (msg.t !== 'hello' && msg.t !== 'ping' && this.status !== 'online') return false;
+    if (msg.t === 'input') return this.queueInputs(msg.inputs);
+    if (msg.t === 'leaveMatch') {
+      this.inMatch = false;
+      this.dropInputs();
+    }
     ws.send(JSON.stringify(msg));
     return true;
+  }
+
+  /** Sends any batched inputs now. */
+  flushInputs(): void {
+    if (this.inputTimer !== null) clearTimeout(this.inputTimer);
+    this.inputTimer = null;
+    const ws = this.ws;
+    if (!this.inputQueue.length || !ws || ws.readyState !== OPEN || this.status !== 'online') {
+      this.inputQueue = [];
+      return;
+    }
+    while (this.inputQueue.length) {
+      const inputs = this.inputQueue.splice(0, MAX_INPUTS_PER_MESSAGE);
+      ws.send(JSON.stringify({ t: 'input', inputs } satisfies ClientMessage));
+    }
+    this.lastInputSendAt = this.now();
+  }
+
+  private queueInputs(inputs: PlayerInput[]): boolean {
+    this.inputQueue.push(...inputs);
+    const wait = this.lastInputSendAt + INPUT_SEND_INTERVAL_MS - this.now();
+    if (wait <= 0 || this.inputQueue.length >= MAX_INPUTS_PER_MESSAGE) this.flushInputs();
+    else if (this.inputTimer === null) this.inputTimer = setTimeout(() => this.flushInputs(), wait);
+    return true;
+  }
+
+  private dropInputs(): void {
+    if (this.inputTimer !== null) clearTimeout(this.inputTimer);
+    this.inputTimer = null;
+    this.inputQueue = [];
   }
 
   /** Subscribes to one server message type; returns an unsubscribe function. */
@@ -175,6 +226,7 @@ export class NetClient {
 
   private onLost(): void {
     this.stopPing();
+    this.dropInputs();
     const wasInMatch = this.inMatch;
     this.inMatch = false;
     if (this.closed || this.fatal || wasInMatch) {
@@ -213,6 +265,15 @@ export class NetClient {
         if (this.status !== 'online' && FATAL_ERRORS.has(msg.code)) {
           this.fatal = true;
           this.failConnect(new Error(msg.message || msg.code));
+          // The server keeps the socket open after refusing a hello; close it ourselves rather than
+          // leaving an idle, never-welcomed connection behind.
+          const ws = this.ws;
+          if (ws) {
+            this.ws = null;
+            this.detach(ws);
+            try { ws.close(1000, 'refused'); } catch { /* ignore */ }
+            this.onLost();
+          }
         }
         break;
       default: break;
@@ -271,6 +332,7 @@ export class NetClient {
 
   private clearTimers(): void {
     this.stopPing();
+    this.dropInputs();
     if (this.reconnectTimer !== null) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
   }

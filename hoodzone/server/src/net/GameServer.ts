@@ -3,16 +3,21 @@
  *
  * hello → welcome, then lobby messages go to the LobbyManager. When a lobby launches, a Match is created
  * and every match is stepped by one drift-correcting fixed-rate loop (TICK_RATE). Snapshots go to each
- * human's socket; results become 'matchEnd' and the match is dropped a few seconds later.
+ * human's socket; results become 'matchEnd' and the match is dropped a few seconds later. A match whose
+ * step throws is ended on its own (its humans get an aborted 'matchEnd'); the other matches keep running.
+ *
+ * Abuse limits: a global and a per-IP cap on open sockets, a deadline for hello, and a per-IP token bucket
+ * for join-by-code attempts (shared by all of that address's sockets, so opening more sockets does not
+ * speed up invite-code guessing).
  */
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import {
-  DEFAULT_PORT, PROTOCOL_VERSION, TICK_RATE, type ClientMessage, type ErrorCode, type LobbyView,
+  DEFAULT_PORT, PROTOCOL_VERSION, TICK_RATE, type ClientMessage, type ErrorCode, type LobbyView, type MatchResult,
 } from '../../../shared/src/protocol';
 import type { Clock, Guest, LaunchPlan, LobbyEvents, MatchApi, MatchOptions, MatchPlayerSpec } from '../contracts';
-import { validateHello, uniqueName } from '../lobby/identity';
+import { validateHello, uniqueName, publicPlayerId } from '../lobby/identity';
 import { LobbyManager } from '../lobby/LobbyManager';
 import { CLOSE_POLICY, Connection, RATE_LIMIT_PER_SECOND } from './Connection';
 import { MAX_MESSAGE_BYTES, parseClientMessage } from './validate';
@@ -31,6 +36,21 @@ export interface GameServerOptions {
   matchLingerMs?: number;
   /** Per-connection message budget per second. Default RATE_LIMIT_PER_SECOND. */
   rateLimit?: number;
+  /** Close sockets that have not completed hello within this many ms. Default 10 000. */
+  helloTimeoutMs?: number;
+  /** Most open WebSockets in total; extras are closed with 1013 (try again later). Default 2 000. */
+  maxConnections?: number;
+  /** Most open WebSockets from one IP address; extras are closed with 1013. Default 8. */
+  maxConnectionsPerIp?: number;
+  /** Join-by-code attempts one IP may burst (token bucket size, shared by all its sockets). Default 10. */
+  joinBurstPerIp?: number;
+  /** Join-by-code attempts one IP regains per second. Default 0.5 (one every 2 s). */
+  joinRatePerIp?: number;
+  /**
+   * Take the client IP from the last X-Forwarded-For entry (the one the trusted reverse proxy appended)
+   * instead of the socket address. Only set this behind a proxy you control. Default false.
+   */
+  trustProxy?: boolean;
 }
 
 interface LiveMatch {
@@ -38,6 +58,35 @@ interface LiveMatch {
   humans: Set<string>;
   /** Wall-clock ms when results were sent; dropped matchLingerMs later. */
   endedAt: number | null;
+  /** The match threw and was ended by the server; it must not be called again. */
+  crashed: boolean;
+  /** Number of teams at launch: the neutral placement reported when the match is aborted. */
+  teams: number;
+}
+
+interface JoinBucket {
+  tokens: number;
+  last: number;
+}
+
+/** WebSocket close code "Try Again Later": used when a connection cap is reached. */
+export const CLOSE_TRY_AGAIN = 1013;
+
+/** Client address of an upgrade request: socket address, or the proxy-appended X-Forwarded-For entry when trusted. */
+export function clientIp(req: http.IncomingMessage | undefined, trustProxy: boolean): string {
+  if (trustProxy && req) {
+    const xff = req.headers['x-forwarded-for'];
+    const raw = Array.isArray(xff) ? xff.join(',') : xff;
+    if (raw) {
+      const parts = raw.split(',').map((p) => p.trim()).filter(Boolean);
+      if (parts.length > 0) return normalizeIp(parts[parts.length - 1]);
+    }
+  }
+  return normalizeIp(req?.socket.remoteAddress ?? 'unknown');
+}
+
+function normalizeIp(ip: string): string {
+  return ip.startsWith('::ffff:') ? ip.slice(7) : ip;
 }
 
 const TICK_MS = 1000 / TICK_RATE;
@@ -61,6 +110,16 @@ export class GameServer {
   private readonly heartbeatMs: number;
   private readonly matchLingerMs: number;
   private readonly rateLimit: number;
+  private readonly helloTimeoutMs: number;
+  private readonly maxConnections: number;
+  private readonly maxConnectionsPerIp: number;
+  private readonly joinBurstPerIp: number;
+  private readonly joinRatePerIp: number;
+  private readonly trustProxy: boolean;
+  /** Open sockets per client IP (entries removed when they reach 0). */
+  private readonly ipCounts = new Map<string, number>();
+  /** Join-by-code token buckets per client IP; pruned once full again and the IP has no sockets. */
+  private readonly joinBuckets = new Map<string, JoinBucket>();
   private readonly ownsServer: boolean;
   private readonly http: http.Server;
   private wss: WebSocketServer | null = null;
@@ -75,6 +134,14 @@ export class GameServer {
   private ticks = 0;
   private matchCounter = 0;
   private running = false;
+  /**
+   * Server-clock time the tick being stepped was scheduled for (null outside a tick). When the loop catches
+   * up several ticks at once, each still gets its own evenly spaced Snapshot.time, so client interpolation
+   * (which runs on snapshot times) does not see several snapshots stamped with the same instant.
+   */
+  private tickTime: number | null = null;
+  /** The clock handed to matches: the scheduled time of the current tick. */
+  private readonly matchClock: Clock = { now: () => this.tickTime ?? this.clock.now() };
 
   constructor(private readonly opts: GameServerOptions = {}) {
     this.clock = opts.clock ?? { now: () => Date.now() };
@@ -83,6 +150,12 @@ export class GameServer {
     this.heartbeatMs = opts.heartbeatMs ?? 10_000;
     this.matchLingerMs = opts.matchLingerMs ?? 5_000;
     this.rateLimit = opts.rateLimit ?? RATE_LIMIT_PER_SECOND;
+    this.helloTimeoutMs = opts.helloTimeoutMs ?? 10_000;
+    this.maxConnections = opts.maxConnections ?? 2_000;
+    this.maxConnectionsPerIp = opts.maxConnectionsPerIp ?? 8;
+    this.joinBurstPerIp = opts.joinBurstPerIp ?? 10;
+    this.joinRatePerIp = opts.joinRatePerIp ?? 0.5;
+    this.trustProxy = opts.trustProxy ?? false;
     this.ownsServer = !opts.server;
     this.http = opts.server ?? http.createServer();
     const events: LobbyEvents = {
@@ -108,7 +181,7 @@ export class GameServer {
     this.running = true;
     this.http.on('request', this.onHttpRequest);
     this.wss = new WebSocketServer({ server: this.http, path: '/ws', maxPayload: MAX_MESSAGE_BYTES });
-    this.wss.on('connection', (ws) => this.onConnection(ws));
+    this.wss.on('connection', (ws, req) => this.onConnection(ws, req));
     if (!this.http.listening) {
       await new Promise<void>((resolve, reject) => {
         const onError = (e: Error) => reject(e);
@@ -132,8 +205,13 @@ export class GameServer {
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     this.loopTimer = null;
     this.heartbeatTimer = null;
-    for (const c of this.sockets) c.ws.terminate();
+    for (const c of this.sockets) {
+      this.clearHelloTimer(c);
+      c.ws.terminate();
+    }
     this.sockets.clear();
+    this.ipCounts.clear();
+    this.joinBuckets.clear();
     this.players.clear();
     this.matches.clear();
     const wss = this.wss;
@@ -180,16 +258,59 @@ export class GameServer {
 
   // ---------- Connections ----------
 
-  private onConnection(ws: WebSocket): void {
+  private onConnection(ws: WebSocket, req?: http.IncomingMessage): void {
+    const ip = clientIp(req, this.trustProxy);
+    const fromIp = this.ipCounts.get(ip) ?? 0;
+    if (this.sockets.size >= this.maxConnections || fromIp >= this.maxConnectionsPerIp) {
+      // Refuse without registering anything; the client's reconnect backoff retries later.
+      ws.on('error', () => ws.terminate());
+      ws.close(CLOSE_TRY_AGAIN, this.sockets.size >= this.maxConnections ? 'server full' : 'too many connections from your address');
+      return;
+    }
     const conn = new Connection(ws, () => Date.now(), this.rateLimit);
+    conn.ip = ip;
+    this.ipCounts.set(ip, fromIp + 1);
     this.sockets.add(conn);
+    conn.helloTimer = setTimeout(() => {
+      conn.helloTimer = null;
+      if (conn.id === null) conn.close(CLOSE_POLICY, 'hello timeout');
+    }, this.helloTimeoutMs);
     ws.on('pong', () => { conn.missedPings = 0; });
     ws.on('message', (data, isBinary) => this.onRaw(conn, data, isBinary));
     ws.on('close', () => this.onClose(conn));
     ws.on('error', () => conn.ws.terminate());
   }
 
+  private clearHelloTimer(conn: Connection): void {
+    if (conn.helloTimer) clearTimeout(conn.helloTimer);
+    conn.helloTimer = null;
+  }
+
+  /** Take one join-by-code token for this IP; false = throttled. */
+  private takeJoinToken(ip: string): boolean {
+    const now = Date.now();
+    const b = this.joinBuckets.get(ip) ?? { tokens: this.joinBurstPerIp, last: now };
+    b.tokens = Math.min(this.joinBurstPerIp, b.tokens + (Math.max(0, now - b.last) / 1000) * this.joinRatePerIp);
+    b.last = now;
+    this.joinBuckets.set(ip, b);
+    if (b.tokens < 1) return false;
+    b.tokens -= 1;
+    return true;
+  }
+
+  /** Forget join buckets that have refilled and whose IP has no open sockets. */
+  private pruneJoinBuckets(): void {
+    const now = Date.now();
+    for (const [ip, b] of this.joinBuckets) {
+      if (this.ipCounts.has(ip)) continue;
+      const tokens = b.tokens + (Math.max(0, now - b.last) / 1000) * this.joinRatePerIp;
+      if (tokens >= this.joinBurstPerIp) this.joinBuckets.delete(ip);
+    }
+  }
+
   private onRaw(conn: Connection, data: RawData, isBinary: boolean): void {
+    // A socket replaced by a newer one for the same guest must not act for that guest any more.
+    if (conn.replaced) return;
     const verdict = conn.admit();
     if (verdict === 'close') {
       conn.close(CLOSE_POLICY, 'rate limit');
@@ -240,6 +361,10 @@ export class GameServer {
         return;
       case 'joinLobby':
         if (this.inMatch(conn)) return;
+        if (!this.takeJoinToken(conn.ip)) {
+          conn.error('rate-limit', 'Too many invite code attempts; wait a moment and try again.');
+          return;
+        }
         this.lobbies.joinByCode(guest, msg.code);
         return;
       case 'listLobbies':
@@ -259,7 +384,9 @@ export class GameServer {
         return;
       case 'input': {
         const live = conn.matchId ? this.matches.get(conn.matchId) : undefined;
-        if (live && !live.match.finished && msg.inputs.length > 0) live.match.pushInputs(id, msg.inputs);
+        if (live && live.endedAt === null && !live.match.finished && msg.inputs.length > 0) {
+          live.match.pushInputs(id, conn.meterInputs(msg.inputs));
+        }
         return;
       }
       case 'leaveMatch':
@@ -278,7 +405,8 @@ export class GameServer {
       conn.error('bad-hello', 'Invalid player id or callsign (3–16 letters, digits, space, _ or -).');
       return;
     }
-    const id = checked.id;
+    // The hello id is the guest's secret; everyone else only ever sees its one-way hash.
+    const id = publicPlayerId(checked.id);
     const previous = this.players.get(id);
     if (previous && previous !== conn) {
       // Same guest opened a new tab or reconnected: the newer socket wins.
@@ -288,6 +416,7 @@ export class GameServer {
     }
     const taken = new Set<string>();
     for (const [otherId, other] of this.players) if (otherId !== id) taken.add(other.name);
+    this.clearHelloTimer(conn);
     conn.id = id;
     conn.name = uniqueName(checked.name, taken);
     this.players.set(id, conn);
@@ -298,7 +427,12 @@ export class GameServer {
   }
 
   private onClose(conn: Connection): void {
-    this.sockets.delete(conn);
+    this.clearHelloTimer(conn);
+    if (this.sockets.delete(conn)) {
+      const left = (this.ipCounts.get(conn.ip) ?? 1) - 1;
+      if (left > 0) this.ipCounts.set(conn.ip, left);
+      else this.ipCounts.delete(conn.ip);
+    }
     if (conn.id === null || conn.replaced) return;
     if (this.players.get(conn.id) !== conn) return;
     this.players.delete(conn.id);
@@ -311,7 +445,9 @@ export class GameServer {
   }
 
   private inMatch(conn: Connection): boolean {
-    if (conn.matchId && this.matches.has(conn.matchId)) {
+    const live = conn.matchId ? this.matches.get(conn.matchId) : undefined;
+    // A finished match lingering before it is dropped does not block a new lobby ("play again").
+    if (live && live.endedAt === null && !live.match.finished) {
       conn.error('in-match', 'Leave your current match first.');
       return true;
     }
@@ -326,7 +462,7 @@ export class GameServer {
     const live = this.matches.get(matchId);
     if (!live) return;
     live.humans.delete(conn.id);
-    if (!live.match.finished) {
+    if (!live.crashed && !live.match.finished) {
       try {
         live.match.disconnect(conn.id);
       } catch (e) {
@@ -353,10 +489,11 @@ export class GameServer {
       config: plan.config,
       players,
       seed: (Math.random() * 0x7fffffff) >>> 0,
-      clock: this.clock,
+      clock: this.matchClock,
       createBot: this.botFactory,
     });
-    const live: LiveMatch = { match, humans: new Set(), endedAt: null };
+    const teams = new Set(players.map((p) => p.team)).size;
+    const live: LiveMatch = { match, humans: new Set(), endedAt: null, crashed: false, teams: Math.max(1, teams) };
     this.matches.set(match.id, live);
     for (const h of plan.humans) {
       const conn = this.players.get(h.id);
@@ -367,6 +504,7 @@ export class GameServer {
       // A stale match reference (e.g. a finished match still lingering) is replaced.
       if (conn.matchId && conn.matchId !== match.id) this.leaveMatch(conn);
       conn.matchId = match.id;
+      conn.resetInputBudget();
       live.humans.add(h.id);
       conn.send({ t: 'matchStart', start: match.startFor(h.id) });
     }
@@ -384,8 +522,14 @@ export class GameServer {
     if (!this.running) return;
     const now = Date.now();
     let steps = 0;
+    const clockNow = this.clock.now();
     while (now >= this.nextTickAt && steps < MAX_CATCH_UP_TICKS) {
-      this.tickOnce();
+      this.tickTime = clockNow - (now - this.nextTickAt);
+      try {
+        this.tickOnce();
+      } finally {
+        this.tickTime = null;
+      }
       this.nextTickAt += TICK_MS;
       steps++;
     }
@@ -413,7 +557,27 @@ export class GameServer {
         this.stepMatch(live, wallNow);
       } catch (e) {
         console.error(`[hoodzone] match ${id} step failed; ending it:`, e);
-        live.endedAt = wallNow;
+        this.abortMatch(live, wallNow);
+      }
+    }
+  }
+
+  /**
+   * End a match that threw: it is never stepped again, and every human still in it gets a 'matchEnd' so the
+   * client leaves the frozen match for the results screen (and from there "Play again" / the menu). The result
+   * is neutral: last place, no winners, aborted: true. It then lingers and is dropped like any finished match.
+   */
+  private abortMatch(live: LiveMatch, wallNow: number): void {
+    live.crashed = true;
+    live.endedAt = wallNow;
+    const result: MatchResult = { placement: live.teams, kills: 0, winners: [], winnerNames: [], aborted: true };
+    for (const pid of live.humans) {
+      const conn = this.players.get(pid);
+      if (!conn || conn.matchId !== live.match.id) continue;
+      try {
+        conn.send({ t: 'matchEnd', result });
+      } catch (e) {
+        console.error('[hoodzone] sending aborted matchEnd failed:', e);
       }
     }
   }
@@ -446,6 +610,7 @@ export class GameServer {
   // ---------- Heartbeat ----------
 
   private heartbeat(): void {
+    this.pruneJoinBuckets();
     for (const conn of this.sockets) {
       if (conn.missedPings >= 2) {
         conn.ws.terminate();

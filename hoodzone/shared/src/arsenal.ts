@@ -43,6 +43,7 @@ export function createArsenal(): Arsenal {
     reloading: 0,
     bloom: 0,
     triggerHeld: false,
+    requestedSlot: 0,
   };
 }
 
@@ -90,9 +91,12 @@ export function tickArsenal(a: Arsenal, dt: number, input: PlayerInput, canFire:
 
   // --- Slot selection ---
   const want = input.slot;
-  if ((want === 0 || want === 1) && want !== a.active && a.slots[want]) {
-    a.active = want;
-    onWeaponChanged(a);
+  if ((want === 0 || want === 1) && want !== a.requestedSlot) {
+    a.requestedSlot = want;
+    if (want !== a.active && a.slots[want]) {
+      a.active = want;
+      onWeaponChanged(a);
+    }
   }
 
   const slot = a.slots[a.active];

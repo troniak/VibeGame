@@ -278,6 +278,25 @@ export class LootManager {
     this.spawn({ kind: 'weapon', weapon: slot.weapon, rarity: slot.rarity }, x, y, z, slot.ammoInMag);
   }
 
+  /**
+   * Remove all loot from the scene and free what this manager owns (ring/beam geometry and materials).
+   * Model instances come from AssetManager.create(), which clones and shares geometry/materials with its
+   * templates, so those are only detached, not disposed.
+   */
+  dispose(): void {
+    this.root.removeFromParent();
+    this.root.clear();
+    this.items.clear();
+    this.containers.length = 0;
+    this.grid.clear();
+    this.ringGeo.dispose();
+    this.beamGeo.dispose();
+    for (const m of this.ringMats.values()) m.dispose();
+    for (const m of this.beamMats.values()) m.dispose();
+    this.ringMats.clear();
+    this.beamMats.clear();
+  }
+
   // ---------- Per frame ----------
 
   update(dt: number, player: THREE.Vector3): void {

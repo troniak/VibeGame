@@ -17,8 +17,16 @@ const CALLSIGN_WORDS = [
   'Juniper', 'Larch', 'Sorrel', 'Quarry', 'Rook', 'Wren', 'Sparrow', 'Gannet', 'Pike', 'Comet',
 ];
 
-/** In-memory fallback when no Storage is available (e.g. storage blocked). */
+/**
+ * In-memory fallback for when storage is missing or refuses reads/writes (privacy mode, quota, blocked
+ * storage), kept per Storage so the same page keeps one id instead of minting a new one on every load.
+ */
 let memoryIdentity: Identity | null = null;
+const memoryByStorage = new WeakMap<Storage, Identity>();
+
+function remembered(storage: Storage | undefined): Identity | null {
+  return storage ? memoryByStorage.get(storage) ?? null : memoryIdentity;
+}
 
 function defaultStorage(): Storage | undefined {
   try {
@@ -74,7 +82,8 @@ function parseStored(raw: string | null): Identity | null {
 }
 
 function write(storage: Storage | undefined, identity: Identity): void {
-  memoryIdentity = identity;
+  if (storage) memoryByStorage.set(storage, identity);
+  else memoryIdentity = identity;
   try {
     storage?.setItem(IDENTITY_KEY, JSON.stringify(identity));
   } catch {
@@ -92,7 +101,9 @@ export function loadIdentity(storage: Storage | undefined = defaultStorage()): I
   }
   const stored = parseStored(raw);
   if (stored) return stored;
-  if (!storage && memoryIdentity) return { ...memoryIdentity };
+  // Storage unavailable or not holding what we wrote: reuse this page's identity.
+  const memo = remembered(storage);
+  if (memo && raw === null) return { ...memo };
   // Keep a valid id even if only the callsign was bad.
   let id: string | null = null;
   try {

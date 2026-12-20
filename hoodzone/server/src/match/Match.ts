@@ -14,6 +14,7 @@ import {
   type Vec3, type Vitals,
 } from '../../../shared/src/protocol';
 import { createMoveState, eyePosition, stepMove } from '../../../shared/src/movement';
+import { HEALTH } from '../../../shared/src/rules';
 import {
   HitboxHistory, clampViewTick, currentSpread, raycastHitboxes, raycastWorld, shotDirections,
 } from '../../../shared/src/combat';
@@ -43,6 +44,11 @@ const BOT_VIS_EVERY = 3;
 const CHANNEL_SPEED = 0.55;
 const MAX_PITCH = 1.55;
 const VALID_BUTTONS = 0x1fff;
+/**
+ * Simulated seconds a human may bank for network bursts. Each tick adds TICK_SECONDS; each applied input spends
+ * its dt (clipped to what is left), so a client can't run its movement, fire rate or channels faster than real time.
+ */
+const MAX_INPUT_BUDGET = 0.5;
 
 type Cause = 'weapon' | 'storm' | 'bleed' | 'fall' | 'disconnect';
 
@@ -64,6 +70,8 @@ export interface MatchPlayer {
   // internals
   queue: PlayerInput[];
   lastQueued: number;
+  /** Seconds of simulation this human may still spend on inputs (see MAX_INPUT_BUDGET). */
+  budget: number;
   prevButtons: number;
   fired: boolean;
   disconnectedTick: number;
@@ -162,7 +170,7 @@ export class Match implements MatchApi {
         connected: !spec.bot,
         ack: 0,
         brain: spec.bot ? opts.createBot(spec.id, botSeed) : null,
-        queue: [], lastQueued: -1, prevButtons: 0, fired: false, disconnectedTick: 0,
+        queue: [], lastQueued: -1, budget: MAX_INPUT_BUDGET / 2, prevButtons: 0, fired: false, disconnectedTick: 0,
         downedBy: null, downedWeapon: null, downedCause: null, out: false, events: [],
       };
       this.players.push(p);
@@ -245,12 +253,15 @@ export class Match implements MatchApi {
         this.applyInput(p, inp, t - 1);
       } else if (!p.connected) {
         this.applyInput(p, this.idleInput(p, t), t - 1);
-      } else if (p.queue.length) {
+      } else {
+        p.budget = Math.min(MAX_INPUT_BUDGET, p.budget + TICK_SECONDS);
         const n = Math.min(MAX_INPUTS_PER_TICK, p.queue.length);
         for (let i = 0; i < n; i++) {
           const inp = p.queue[i];
           p.ack = inp.seq;
           if (isDead(p)) continue; // may change mid-batch
+          inp.dt = Math.min(inp.dt, p.budget);
+          p.budget -= inp.dt;
           this.applyInput(p, inp, clampViewTick(t, inp.viewTick));
         }
         p.queue.splice(0, n);
@@ -356,10 +367,16 @@ export class Match implements MatchApi {
         if (reason && pressed(BTN.plate)) this.toast(p, reason);
       }
       if (pressed(BTN.medkit) && v.channel?.kind !== 'medkit' && v.channel?.kind !== 'revive') {
-        if (v.channel) cancelChannel(v);
-        const reason = startChannel(v, 'medkit');
+        // Only a medkit that can actually start replaces a running plate channel.
+        const reason = v.medkits <= 0 ? 'No medkits' : v.hp >= HEALTH.maxHp ? 'Health is full' : null;
         if (reason) this.toast(p, reason);
+        else {
+          if (v.channel) cancelChannel(v);
+          startChannel(v, 'medkit');
+        }
       }
+      // Plates and medkits put the weapon down: starting one stops a reload (Phase 1 beginChannel).
+      if (v.channel && v.channel.kind !== 'revive') p.arsenal.reloading = 0;
       if (v.channel) {
         const ch2 = v.channel;
         const done = tickChannel(v, input.dt);
@@ -391,7 +408,19 @@ export class Match implements MatchApi {
     const a = p.arsenal;
     const bloom = a.bloom;
     const m = p.move;
-    const { fired } = tickArsenal(a, input.dt, input, v.life === 'alive');
+    const activeBefore = a.active;
+    const reloadingBefore = a.reloading > 0;
+    // No shooting mid-vault (Phase 1: fire is skipped while player.vaulting).
+    const { fired } = tickArsenal(a, input.dt, input, v.life === 'alive' && !m.vault);
+    if (v.channel) {
+      // Swapping weapons cancels any channel (Phase 1: inv.select clears the channel).
+      if (a.active !== activeBefore) this.cancelChannelOf(p);
+      else if (v.channel.kind !== 'revive' && a.reloading > 0) {
+        // A reload and a heal never run together: an explicit reload press wins, an automatic one waits.
+        if (!reloadingBefore && pressed(BTN.reload)) this.cancelChannelOf(p);
+        else a.reloading = 0;
+      }
+    }
     if (fired) {
       const slot = a.slots[a.active];
       if (v.channel) this.cancelChannelOf(p);
@@ -444,8 +473,9 @@ export class Match implements MatchApi {
     if (victim.vitals.life === 'dead') return;
     let kind: DamageKind = hit(victim.vitals, amount, this.canBeDowned(victim));
     if (kind === 'body' && headshot) kind = 'head';
-    shooter.events.push({ type: 'hit', target: victim.id, kind, amount });
-    victim.events.push({ type: 'damaged', amount, fromX: shooter.move.x, fromZ: shooter.move.z });
+    // Only humans' event buffers are drained (per snapshot); bots would just accumulate these.
+    if (!shooter.bot) shooter.events.push({ type: 'hit', target: victim.id, kind, amount });
+    if (!victim.bot) victim.events.push({ type: 'damaged', amount, fromX: shooter.move.x, fromZ: shooter.move.z });
     if (kind === 'down') this.onDowned(victim, shooter.id, weapon, 'weapon');
     else if (kind === 'kill') this.eliminatePlayer(victim, 'weapon', shooter.id, weapon);
   }
