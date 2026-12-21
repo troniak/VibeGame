@@ -5,7 +5,7 @@ import { publicPlayerId } from '../server/src/lobby/identity';
 import { BTN_MASK, MAX_INPUT_BATCH, parseClientMessage } from '../server/src/net/validate';
 import type { BotBrain, MatchApi, MatchOptions, MatchOutput } from '../server/src/contracts';
 import {
-  DEFAULT_LOBBY_CONFIG, PROTOCOL_VERSION, TICK_RATE,
+  DEFAULT_LOBBY_CONFIG, PROTOCOL_VERSION, QUICK_PLAY_COUNTDOWN, QUICK_PLAY_SIZE, TICK_RATE,
   type MatchResult, type MatchStart, type PlayerInput, type ServerMessage, type Snapshot,
 } from '../shared/src/protocol';
 
@@ -306,6 +306,40 @@ describe('GameServer', () => {
     await expect.poll(() => match.disconnected).toEqual([publicPlayerId(ID_B), publicPlayerId(ID_A)]);
     await expect.poll(() => server.health().players).toBe(1);
   });
+
+  it('keeps a full public match running while overflow gets a separate bot-filled match', async () => {
+    await server.stop();
+    let now = Date.now();
+    server = new GameServer({
+      port: 0, clock: { now: () => now }, maxConnectionsPerIp: QUICK_PLAY_SIZE + 5,
+      matchFactory: opts => { const match = new FakeMatch(opts); matches.push(match); return match; },
+      botFactory: fakeBot,
+    });
+    port = await server.start();
+    const joined: Client[] = [];
+    for (let i = 0; i <= QUICK_PLAY_SIZE; i++) {
+      const { c } = await hello(`queue_guest_${String(i).padStart(8, '0')}`, `Queue ${i}`);
+      joined.push(c);
+      c.send({ t: 'quickPlay', mode: 'solo' });
+      await c.next('lobby');
+    }
+    const starts = await Promise.all(joined.slice(0, QUICK_PLAY_SIZE).map(c => c.next('matchStart')));
+    expect(new Set(starts.map(m => m.start.matchId)).size).toBe(1);
+    expect(matches).toHaveLength(1);
+    expect(matches[0].opts.players).toHaveLength(QUICK_PLAY_SIZE);
+    expect(matches[0].opts.players.every(p => !p.bot)).toBe(true);
+    now += (QUICK_PLAY_COUNTDOWN - 1) * 1000;
+    await joined[QUICK_PLAY_SIZE].next('lobby', m => m.lobby.countdown === 1);
+    expect(matches).toHaveLength(1);
+    now += 1000;
+    const overflow = await joined[QUICK_PLAY_SIZE].next('matchStart');
+    expect(overflow.start.matchId).not.toBe(starts[0].start.matchId);
+    expect(overflow.start.players).toHaveLength(QUICK_PLAY_SIZE);
+    expect(overflow.start.players.filter(p => p.bot)).toHaveLength(QUICK_PLAY_SIZE - 1);
+    joined[0].send({ t: 'input', inputs: [{ seq: 1, dt: 1 / 30, buttons: 1, yaw: 0, pitch: 0, slot: 0, viewTick: 1 }] });
+    await expect.poll(() => matches[0].inputs.length).toBe(1);
+    expect(matches[1].inputs).toHaveLength(0);
+  }, 10_000);
 
   it('serves /health', async () => {
     await hello(ID_A, 'Hawk');

@@ -6,6 +6,11 @@ Hall portal 2 uses this live URL and supplies the original public/private hall's
 To play together, choose **Create Lobby**, select **Duos** and **Private**, share the six-character
 HoodZone code, and start after your friend joins. The match code is separate from the hall room code.
 
+Quick Play preserves the existing 25-player cap. Full batches launch immediately in separate
+matches; overflow players queue for another match, and bots fill its empty seats after the existing
+30-second countdown. Solo, Duos and private invite lobbies remain separate. Multiplayer regression
+tests verify capacity, overflow, bot fill, private-room isolation and independent match inputs.
+
 ## Keep the game updated
 
 The `HoodZone online checks` GitHub Actions workflow builds and tests multiplayer on pushes

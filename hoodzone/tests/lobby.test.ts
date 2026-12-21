@@ -88,6 +88,26 @@ describe('quick play', () => {
     expect(ev.launches[0].bots).toHaveLength(0);
   });
 
+  it('launches capped batches independently, with overflow waiting and only empty seats becoming bots', () => {
+    const privateRoom = lm.createLobby(guest(1000), custom({ visibility: 'private' }));
+    const humans = QUICK_PLAY_SIZE * 2 + 3;
+    for (let i = 0; i < humans; i++) lm.quickPlay(guest(i), 'solo');
+    expect(ev.launches.map(p => p.humans.length)).toEqual([QUICK_PLAY_SIZE, QUICK_PLAY_SIZE]);
+    expect(ev.launches.every(p => p.bots.length === 0)).toBe(true);
+    const overflow = lm.lobbyOf(guest(humans - 1).id)!;
+    expect(overflow.members).toHaveLength(3);
+    expect(overflow.countdown).toBe(QUICK_PLAY_COUNTDOWN);
+    clock.advance(QUICK_PLAY_COUNTDOWN - 1); lm.tick();
+    expect(ev.launches).toHaveLength(2);
+    clock.advance(1); lm.tick();
+    expect(ev.launches).toHaveLength(3);
+    expect(ev.launches[2].humans).toHaveLength(3);
+    expect(ev.launches[2].bots).toHaveLength(QUICK_PLAY_SIZE - 3);
+    expect(new Set(ev.launches.map(p => p.lobbyId)).size).toBe(3);
+    expect(new Set(ev.launches.flatMap(p => p.humans.map(h => h.id))).size).toBe(humans);
+    expect(lm.lobbyOf(guest(1000).id)?.id).toBe(privateRoom.id);
+  });
+
   it('keeps solo and duos separate and drops a lobby when every human leaves', () => {
     const a = lm.quickPlay(guest(1), 'solo');
     const b = lm.quickPlay(guest(2), 'duos');
