@@ -39,7 +39,7 @@ Open the game’s pause menu and choose **Return to game hall** when it is enabl
 - Bedwars: returning is allowed from the queue, Solo play, or after full elimination. The control is disabled during an active online team match, including respawn waits. The server rechecks eligibility so a queue-to-match transition cannot accidentally abandon a team.
 - HoodZone: the source now allows practice and independent Solo players to leave from the pause menu. Live Duos and any Gulag round stay protected; fully eliminated squads can leave. The game notifies its server and disposes the session before returning.
 
-HoodZone remains your collaborator’s local-test game in the catalog; these controls are included in its GitHub source and do not change its rules or publish an unfinished server.
+HoodZone is live at https://vibegame-hoodzone.onrender.com and opens from portal 2. To team up with a friend, create a private HoodZone lobby in Duos mode and share its six-character match code. Its Node server is separate from the game hall; see `hoodzone/ONLINE.md` for deployment and automatic-update checks.
 
 ## Controls
 

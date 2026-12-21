@@ -2,38 +2,40 @@
 
 Public game: https://vibegame-hoodzone.onrender.com
 
-Hall portal 2 uses this live URL; the match lobby code is shared inside HoodZone.
-The `/health` endpoint reports `revision`, the deployed Git commit, for checking automatic updates.
+Hall portal 2 uses this live URL and supplies the original public/private hall's return link.
+To play together, choose **Create Lobby**, select **Duos** and **Private**, share the six-character
+HoodZone code, and start after your friend joins. The match code is separate from the hall room code.
 
-The repository-root `render.yaml` deploys HoodZone's built client and its existing authoritative
-WebSocket server as one Node 24 service. `npm start` serves the built game, `/ws` and `/health`
-on `PORT`; `npm run server` retains the development-only server. Run `npm run build` first.
-No client server override is needed on HTTPS: it connects to `wss://<same-host>/ws`.
+## Keep the game updated
 
-## Publish and activate the portal
+The repository-root `render.yaml` specifies Node 24, branch `main`, one free web-service instance,
+and `autoDeployTrigger: checksPass`. The `HoodZone online checks` GitHub workflow builds the game
+and tests real multiplayer on pushes and pull requests. HoodZone source changes trigger a deploy
+after checks pass; hall-only changes do not restart this server.
 
-[Open the prefilled deployment](https://render.com/deploy?repo=https%3A%2F%2Fgithub.com%2Ftroniak%2FVibeGame).
+In the live Render service, **Settings → Build & Deploy → Auto-Deploy** must also be set to
+**After CI Checks Pass**. A manually created service can otherwise remain on Off even when
+the repository's Blueprint requests automatic updates. Automatic deploys require a connected
+Git provider. If Render only has a public repository URL, connect the GitHub repository before
+enabling auto-deploys. Do not put deploy keys, hooks or credentials in this public repository.
 
-1. Connect Render to `troniak/VibeGame`, branch `main`, and deploy the Blueprint.
-   It selects the free plan and a single instance. Free instances sleep while idle, so the first
-   visit may take longer. An always-on paid instance is optional and needs the owner's approval.
-2. Confirm the public HTTPS page loads and `/health` reports `ok: true`.
-3. Open two browsers with separate guest identities. Create a private HoodZone lobby in one,
-   join its six-character code in the other, start, and confirm both receive the same match.
-4. Only after those checks, set slot 2 in the repository-root `game-catalog.json` to the
-   verified public HTTPS origin, keep its ID `hoodzone`, and set its status to `ready`.
-   The game hall refreshes that catalog automatically. Never replace it with a localhost URL.
-5. Enter through the portal and verify the existing `return` link returns to the originating hall.
+After enabling auto-deploys, use **Manual Deploy → Deploy latest commit** once if the service is
+behind. Future HoodZone commits should deploy automatically after their checks pass.
 
-To play with a friend: choose Create Lobby, select Solo (opponents) or Duos (teammates),
-set visibility to Private, share the HoodZone lobby code, then start after your friend joins.
-This six-character match code is separate from a game-hall room code.
+`GET /health` reports `ok`, live counts and `revision` (Render's running Git commit).
+Compare `revision` with the last successful HoodZone deploy's commit. A later hall-only commit
+can legitimately leave HoodZone on its previous revision. Verify a source update reaches this
+endpoint before claiming automatic updates are active.
 
-The `HoodZone online checks` GitHub workflow builds the game and tests real multiplayer on pushes
-and pull requests. Render follows `main` and deploys HoodZone source changes only after those
-checks pass (`autoDeployTrigger: checksPass`). Hall-only changes do not restart HoodZone. One server process owns the
-active matches; deployments/restarts end them. Do not scale to several instances without
-adding match routing. Shared game-hall builds remain in the hall's existing database.
+## Runtime
+
+`npm start` serves the Vite build, `/ws` and `/health` on `PORT`. The HTTPS client connects to
+`wss://<same-host>/ws`; no separate server override is needed. `npm run server` retains the
+existing development-only server. Run `npm run build` first.
+
+One process owns active matches; deployments/restarts end them. Keep one instance until match
+routing exists. Free instances sleep when idle, so a first visit can take longer. Shared hall
+builds remain in the hall's existing database. Preserve this game URL and its portal slot.
 
 ## Verify locally
 
@@ -44,5 +46,7 @@ npm run test:online
 PORT=5181 npm start
 ```
 
-The hosting test serves assets, blocks file traversal, checks caching and health, and connects
-two real WebSocket clients through a private lobby into the actual match simulation.
+The hosting test checks static assets, traversal protection, caching, health/revision, and two real
+WebSocket clients joining a private lobby and the actual simulation. End-to-end tests also cover
+the plane drop, Gulag and match results. For a release, repeat the two-player check on the public
+server and verify returning to the originating game hall.

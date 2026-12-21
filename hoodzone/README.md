@@ -67,13 +67,16 @@ client/src/audio/ procedural Web Audio (synth, cues, ambient beds, mix)
 tests/        Vitest unit tests
 ```
 
-## Adding to the VibeGame game hall
+## Play online from the game hall
 
-Once HoodZone is published at an HTTPS address, add a slot to `../game-catalog.json`:
+Public game: https://vibegame-hoodzone.onrender.com
 
-```json
-{"number":2,"id":"hoodzone","name":"HoodZone","status":"ready","url":"https://<published-hoodzone-url>","description":"Drop onto Kestrel Isle, loot up and battle it out."}
-```
+Enter portal 2 in the VibeGame hall. To play with a friend, choose **Create Lobby**, select
+**Duos** and **Private**, share the six-character HoodZone code, and start after your friend joins.
+That match code is separate from the hall's public/private room code. Quick Play remains available.
+
+The hall's `../game-catalog.json` points to this live game instead of a local test server.
+See [ONLINE.md](ONLINE.md) for hosting, updates, revision verification and multiplayer tests.
 
 ## Safe early return to the game hall
 
