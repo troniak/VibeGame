@@ -1,7 +1,7 @@
 /** Serve the built game beside its authoritative WebSocket server. No second origin or port needed. */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createReadStream } from 'node:fs';
-import { stat, realpath } from 'node:fs/promises';
+import { stat, realpath, readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 
 const MIME: Record<string, string> = {
@@ -11,6 +11,27 @@ const MIME: Record<string, string> = {
   '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json', '.bin': 'application/octet-stream',
   '.woff2': 'font/woff2', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.wav': 'audio/wav',
 };
+
+/** Reject an incomplete Vite build before the host can mark this release healthy. */
+export async function verifyGameBuild(root: string): Promise<void> {
+  const base = await realpath(root);
+  const html = await readFile(resolve(base, 'index.html'), 'utf8');
+  const origin = 'http://hoodzone-build.local';
+  let scripts = 0;
+  for (const tag of html.matchAll(/<(script|link)\b[^>]*\b(?:src|href)\s*=\s*["']([^"']+)["'][^>]*>/gi)) {
+    const url = new URL(tag[2], origin);
+    if (url.origin !== origin) continue;
+    const file = await realpath(resolve(base, '.' + decodeURIComponent(url.pathname)));
+    if (!file.startsWith(base + sep)) throw Error('A game asset is outside the build directory.');
+    const info = await stat(file);
+    if (!info.isFile()) throw Error('A game asset is not a file.');
+    if (tag[1].toLowerCase() === 'script') {
+      if (info.size === 0) throw Error('The game entry script is empty.');
+      scripts++;
+    }
+  }
+  if (!scripts) throw Error('The game build has no local entry script. Run npm run build first.');
+}
 
 export function staticGame(root: string) {
   const directory = resolve(root);

@@ -9,7 +9,7 @@ import { DEFAULT_PORT } from '../../shared/src/protocol';
 import { GameServer } from './net/GameServer';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
-import { staticGame } from './web';
+import { staticGame, verifyGameBuild } from './web';
 
 const raw = process.env.PORT;
 const port = raw !== undefined && raw !== '' ? Number(raw) : DEFAULT_PORT;
@@ -32,8 +32,16 @@ function envNumber(name: string, integer = true): number | undefined {
 
 // npm start serves the Vite build and /ws together behind the host's HTTPS proxy.
 // Development keeps the existing Vite + game-server setup.
-const web = process.env.SERVE_CLIENT === '1'
-  ? http.createServer(staticGame(fileURLToPath(new URL('../../dist/', import.meta.url)))) : undefined;
+const clientRoot = fileURLToPath(new URL('../../dist/', import.meta.url));
+if (process.env.SERVE_CLIENT === '1') {
+  try {
+    await verifyGameBuild(clientRoot);
+  } catch (error) {
+    console.error('[hoodzone] game build is not ready:', error instanceof Error ? error.message : error);
+    process.exit(1);
+  }
+}
+const web = process.env.SERVE_CLIENT === '1' ? http.createServer(staticGame(clientRoot)) : undefined;
 const server = new GameServer({
   revision: process.env.RENDER_GIT_COMMIT,
   server: web,

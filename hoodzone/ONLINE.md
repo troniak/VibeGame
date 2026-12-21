@@ -33,6 +33,10 @@ endpoint before claiming automatic updates are active.
 `wss://<same-host>/ws`; no separate server override is needed. `npm run server` retains the
 existing development-only server. Run `npm run build` first.
 
+The production entry checks that the built HTML and its local scripts/styles exist before it
+opens the server. An incomplete build fails startup instead of reporting a healthy but broken
+game page, so Render can keep the previous working release available.
+
 One process owns active matches; deployments/restarts end them. Keep one instance until match
 routing exists. Free instances sleep when idle, so a first visit can take longer. Shared hall
 builds remain in the hall's existing database. Preserve this game URL and its portal slot.

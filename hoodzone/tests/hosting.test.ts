@@ -4,12 +4,34 @@ import { mkdtemp, mkdir, writeFile, symlink, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocket } from 'ws';
-import { staticGame } from '../server/src/web';
+import { staticGame, verifyGameBuild } from '../server/src/web';
 import { GameServer } from '../server/src/net/GameServer';
 import { DEFAULT_LOBBY_CONFIG, PROTOCOL_VERSION, type ServerMessage } from '../shared/src/protocol';
 
 const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+
+it('accepts complete builds and rejects missing, empty or external game entry assets', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'hoodzone-build-'));
+  cleanups.push(() => rm(root, { recursive: true, force: true }));
+  const dist = join(root, 'dist');
+  await mkdir(join(dist, 'assets'), { recursive: true });
+  await expect(verifyGameBuild(dist)).rejects.toThrow();
+  await writeFile(join(dist, 'index.html'), '<script type="module" src="./assets/game.js"></script><link rel="stylesheet" href="./assets/game.css">');
+  await expect(verifyGameBuild(dist)).rejects.toThrow();
+  await writeFile(join(dist, 'assets/game.js'), 'export const ready = true;');
+  await expect(verifyGameBuild(dist)).rejects.toThrow();
+  await writeFile(join(dist, 'assets/game.css'), 'body { margin: 0 }');
+  await expect(verifyGameBuild(dist)).resolves.toBeUndefined();
+  await writeFile(join(dist, 'assets/game.js'), '');
+  await expect(verifyGameBuild(dist)).rejects.toThrow('empty');
+  await writeFile(join(root, 'outside.js'), 'export const ready = true;');
+  await symlink(join(root, 'outside.js'), join(dist, 'escape.js'));
+  await writeFile(join(dist, 'index.html'), '<script src="./escape.js"></script>');
+  await expect(verifyGameBuild(dist)).rejects.toThrow('outside');
+  await writeFile(join(dist, 'index.html'), '<title>No entry script</title>');
+  await expect(verifyGameBuild(dist)).rejects.toThrow('no local entry');
+});
 
 class Player {
   ws: WebSocket;
