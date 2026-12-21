@@ -1,5 +1,10 @@
 # Online hosting
 
+Public game: https://vibegame-hoodzone.onrender.com
+
+Hall portal 2 uses this live URL; the match lobby code is shared inside HoodZone.
+The `/health` endpoint reports `revision`, the deployed Git commit, for checking automatic updates.
+
 The repository-root `render.yaml` deploys HoodZone's built client and its existing authoritative
 WebSocket server as one Node 24 service. `npm start` serves the built game, `/ws` and `/health`
 on `PORT`; `npm run server` retains the development-only server. Run `npm run build` first.

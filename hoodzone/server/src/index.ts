@@ -35,6 +35,7 @@ function envNumber(name: string, integer = true): number | undefined {
 const web = process.env.SERVE_CLIENT === '1'
   ? http.createServer(staticGame(fileURLToPath(new URL('../../dist/', import.meta.url)))) : undefined;
 const server = new GameServer({
+  revision: process.env.RENDER_GIT_COMMIT,
   server: web,
   port,
   helloTimeoutMs: envNumber('HELLO_TIMEOUT_MS'),

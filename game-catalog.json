@@ -14,8 +14,8 @@
       "id": "hoodzone",
       "name": "HoodZone",
       "status": "ready",
-      "url": "http://127.0.0.1:5180/",
-      "description": "LOCAL TEST: drop onto Kestrel Isle, loot up and practise on training dummies. Needs the HoodZone dev server running."
+      "url": "https://vibegame-hoodzone.onrender.com",
+      "description": "Online battle royale on Kestrel Isle. Create a private HoodZone lobby and share its six-character code with your friend, or join Quick Play. Choose Duos to team up; bots fill the remaining spots."
     }
   ]
 }

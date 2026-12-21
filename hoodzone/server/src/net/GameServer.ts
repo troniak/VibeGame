@@ -23,6 +23,8 @@ import { CLOSE_POLICY, Connection, RATE_LIMIT_PER_SECOND } from './Connection';
 import { MAX_MESSAGE_BYTES, parseClientMessage } from './validate';
 
 export interface GameServerOptions {
+  /** Public Git revision of the running deployment, for update verification. */
+  revision?: string;
   /** Port to listen on (0 = ephemeral). Ignored when `server` is already listening. Default DEFAULT_PORT. */
   port?: number;
   /** Attach to an existing HTTP server instead of creating one. */
@@ -246,7 +248,8 @@ export class GameServer {
     const path = (req.url ?? '/').split('?')[0];
     if (req.method === 'GET' && path === '/health') {
       res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', 'access-control-allow-origin': '*' });
-      res.end(JSON.stringify(this.health()));
+      const revision=this.opts.revision;
+      res.end(JSON.stringify({ ...this.health(), ...(revision && /^[a-f0-9]{40}$/i.test(revision) ? { revision } : {}) }));
       return;
     }
     // Only answer other paths when we own the server; a host app handles its own routes.

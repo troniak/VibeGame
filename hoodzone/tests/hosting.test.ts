@@ -46,7 +46,8 @@ it('serves the game, health and a real two-player match from the same public por
   await writeFile(join(root, 'private.txt'), 'not public');
   await symlink(join(root, 'private.txt'), join(dist, 'escape.txt'));
   const web = http.createServer(staticGame(dist));
-  const game = new GameServer({ server: web, port: 0 });
+  const revision = 'a'.repeat(40);
+  const game = new GameServer({ server: web, port: 0, revision });
   cleanups.push(async () => { await game.stop(); web.closeAllConnections(); await new Promise<void>(resolve => web.close(() => resolve())); });
   const port = await game.start();
   const url = `http://127.0.0.1:${port}`;
@@ -76,5 +77,5 @@ it('serves the game, health and a real two-player match from the same public por
   const [sa, sb] = await Promise.all([a.next('snapshot'), b.next('snapshot')]);
   expect(sa.snap.tick).toBeGreaterThan(0);
   expect(sb.snap.tick).toBeGreaterThan(0);
-  expect(await (await fetch(url + '/health')).json()).toMatchObject({ ok: true, players: 2, matches: 1 });
+  expect(await (await fetch(url + '/health')).json()).toMatchObject({ ok: true, players: 2, matches: 1, revision });
 }, 20000);
