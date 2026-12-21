@@ -9,12 +9,16 @@
  *                auto-deploy; then loot that POI first.
  *   duel       → in the Gulag arena: no loot or storm logic; fight the opponent when visible, else close in.
  *   downed     → crawl toward the nearest standing teammate, else away from the nearest enemy.
- *   fight      → a visible enemy (other team) is within weapon range. After a reaction time
- *                (≈250–600 ms, shorter with skill) the bot turns toward it with an aim error that
- *                shrinks with time on target (per-bot gaussian spread, worse at range and while moving),
+ *   fight      → a visible enemy (other team) the bot is aware of is within weapon range. Awareness needs line
+ *                of sight plus one of: inside the ~130° view cone, within earshot (20 m), the bot took damage
+ *                in the last 2.5 s (the damage indicator), or it is the target already being tracked.
+ *                During the reaction time (≈250–600 ms, shorter with skill) the bot carries on with what it
+ *                was doing; then it turns toward the target with an aim error that shrinks with time on
+ *                target to a per-bot residual wobble (gaussian, worse at range and while moving),
  *                ADS at range, fires bursts (auto) or paced presses (semi/pump/bolt, released between
  *                presses), strafes, sometimes crouch-peeks, heads for cover when hurt, reloads when dry.
  *                Alive enemies are preferred; a downed enemy is finished off when no one else is visible.
+ *                The current target is kept unless another is much closer (no reaction reset ping-pong).
  *                Never fires with a teammate in the line of fire.
  *   storm      → outside the current safe zone: sprint toward the next centre (still shooting back).
  *   revive     → a downed teammate within 60 m: walk next to them and hold interact.
@@ -26,18 +30,18 @@
  *   travel     → head to a chosen POI (weighted toward nearer, richer ones inside the next circle).
  *   wander     → visit buildings of the POI one after another, then pick a new POI.
  *
- * Movement: samples ahead and sidesteps around tall buildings, deep water and the island edge; jumps when
- * stuck for 1 s and picks a detour waypoint after 2 s without progress.
+ * Movement: samples ahead and sidesteps around tall buildings, the sea and the island edge (the river is
+ * swum across); jumps when stuck for 1 s and picks a detour waypoint after 2 s without progress.
  * Uses only BotView data and island queries; does not touch the match.
  */
 import type { Building, Poi } from '../../../shared/src/island';
 import { BTN, REVIVE_RANGE, type PlayerInput } from '../../../shared/src/protocol';
 import { createRng } from '../../../shared/src/rng';
 import { HEALTH } from '../../../shared/src/rules';
-import { fireIntervalSeconds, magazineSize, WEAPONS, type WeaponDef } from '../../../shared/src/weapons';
+import { fireIntervalSeconds, magazineSize, WEAPONS, type RarityId, type WeaponDef, type WeaponId } from '../../../shared/src/weapons';
 import type { BotBrain, BotSeenPlayer, BotView } from '../contracts';
 import {
-  angleDiff, blockedAt, clampToIsland, coverSpot, DEG, gaussian, moveButtons, nearestBuilding, pitchTo, steer,
+  angleDiff, blockedAt, clampToIsland, cornerAround, coverSpot, DEG, gaussian, moveButtons, nearestBuilding, pitchTo, steer,
   turnToward, wrapAngle, yawDir, yawTo,
 } from './geom';
 import { lootDesire, upgradeSlot, weaponValue } from './lootValue';
@@ -59,6 +63,12 @@ export interface DebuggableBotBrain extends BotBrain {
 const EDGE = 14;
 /** Edge margin inside the Gulag arena (its walls do the blocking). */
 const ARENA_EDGE = 2;
+/** Half-angle of the view cone in which a bot notices players (≈130° total, like a first-person camera). */
+const VIEW_HALF_ANGLE = 65 * DEG;
+/** Players this close are noticed in any direction (footsteps, gunfire). */
+const HEARING_RANGE = 20;
+/** After taking damage, every visible enemy counts as noticed for this long (stand-in for the damage indicator). */
+const HURT_AWARE_SECONDS = 2.5;
 const PREFERRED_RANGE: Record<WeaponDef['class'], number> = {
   shotgun: 6, smg: 12, pistol: 14, revolver: 16, rifle: 25, marksman: 50, sniper: 80,
 };
@@ -100,6 +110,12 @@ class Bot implements DebuggableBotBrain {
 
   // Loot
   private lootTarget: LootTarget | null = null;
+  /** The last loot target dropped by a state change, so re-picking it keeps its timers (no endless retries). */
+  private lootMemory: LootTarget | null = null;
+  private prevSlots: [{ weapon: WeaponId; rarity: RarityId } | null, { weapon: WeaponId; rarity: RarityId } | null] = [null, null];
+  private lootMemoryAt = -Infinity;
+  private rotating = false;
+  private urgentRotation = false;
   private blacklist = new Map<string, number>();
   private interactToggle = false;
 
@@ -123,6 +139,13 @@ class Bot implements DebuggableBotBrain {
   private nextCrouchRoll = 0;
   private reloadToggle = false;
   private lastReloadPress = -Infinity;
+  private driftYaw = 0;
+  private driftPitch = 0;
+  private driftUntil = -Infinity;
+  private lastHealth = NaN;
+  private lastKnown: { x: number; z: number; t: number } | null = null;
+  private poiRetryAt = -Infinity;
+  private lastHurt = -Infinity;
 
   constructor(id: string, seed: number, skill?: number) {
     this.id = id;
@@ -150,6 +173,11 @@ class Bot implements DebuggableBotBrain {
     this.goal = null;
 
     this.edge = view.zone === 'gulag' ? ARENA_EDGE : EDGE;
+    const v = view.self.vitals;
+    const health = v.life === 'downed' ? v.downedHp : v.hp + v.armor;
+    if (health < this.lastHealth - 0.5) this.lastHurt = this.t;
+    this.lastHealth = health;
+
     const life = view.self.vitals.life;
     if (life === 'dead') {
       this.state = 'dead';
@@ -185,8 +213,10 @@ class Bot implements DebuggableBotBrain {
 
   // ---------------------------------------------------------------- drop
   /**
-   * Aboard the plane: pick a POI near the route (weighted toward close, richer ones, randomised per bot) and
+   * Aboard the plane: pick a POI near the route (weighted toward close, richer ones, randomised per team) and
    * jump around the moment the plane passes closest to it, with a little jitter so bots don't all leave together.
+   * Teammates make the same pick (the choice is seeded by team and route), so a Duos squad lands together and
+   * can revive each other, as squads did with the Phase 2 ground spawns.
    */
   private ridePlane(view: BotView): number {
     const plane = view.plane;
@@ -206,13 +236,15 @@ class Bot implements DebuggableBotBrain {
       });
       const total = cand.reduce((a, c) => a + c.w, 0);
       let pick = cand.find(c => c.w > 0) ?? null;
+      const teamRng = createRng((Math.imul(view.self.team + 1, 0x9e3779b1) ^ Math.round(r.ax * 7 + r.bz * 13)) >>> 0);
+      const teamJitter = -1.5 + 3 * teamRng();
       if (total > 0) {
-        let x = this.rng() * total;
+        let x = teamRng() * total;
         for (const c of cand) { x -= c.w; if (x <= 0 && c.w > 0) { pick = c; break; } }
       }
       if (pick) {
         this.dropPoi = pick.p;
-        this.jumpAt = Math.min(r.ejectAt - 0.2, Math.max(r.doorsOpen + 0.2, pick.tClosest - 4 + this.rand(-1.5, 1.5)));
+        this.jumpAt = Math.min(r.ejectAt - 0.2, Math.max(r.doorsOpen + 0.2, pick.tClosest - 4 + teamJitter + this.rand(-0.3, 0.3)));
       } else {
         this.jumpAt = r.doorsOpen + this.rand(0.5, Math.max(0.6, r.ejectAt - r.doorsOpen - 0.5));
       }
@@ -279,7 +311,8 @@ class Bot implements DebuggableBotBrain {
       const mate = nearest(mates, m.x, m.z);
       if (Math.hypot(mate.x - m.x, mate.z - m.z) > 1.5) goal = { x: mate.x, z: mate.z };
     } else {
-      const foes = view.players.filter(p => p.team !== view.self.team && p.life === 'alive');
+      // Only enemies the bot can actually see: a downed player has no wallhack either.
+      const foes = view.players.filter(p => p.team !== view.self.team && p.life === 'alive' && p.visible);
       if (foes.length) {
         const f = nearest(foes, m.x, m.z);
         const away = yawTo(f.x, f.z, m.x, m.z);
@@ -294,28 +327,45 @@ class Bot implements DebuggableBotBrain {
   // ---------------------------------------------------------------- alive
   private alive(view: BotView): number {
     const self = view.self, m = self.move, storm = view.storm;
-    this.manageSlots(view);
     this.expireBlacklist();
+    this.syncSlots(view);
+    this.manageSlots(view);
 
-    const enemies = view.players.filter(p => p.team !== self.team && p.visible);
+    const enemies = view.players.filter(p => p.team !== self.team && this.notices(p, m.x, m.z));
     const aliveEnemies = enemies.filter(p => p.life === 'alive');
     if (aliveEnemies.length) this.lastThreat = this.t;
-    const target = aliveEnemies.length ? nearest(aliveEnemies, m.x, m.z) : enemies.length ? nearest(enemies, m.x, m.z) : null;
+    const target = this.chooseTarget(aliveEnemies.length ? aliveEnemies : enemies, m.x, m.z);
     this.trackTarget(target);
+    // Still reacting: carry on as before (no freeze, no turning toward someone not yet registered).
+    const reacting = target !== null && this.t - this.seenSince < this.reaction;
 
     const distCur = Math.hypot(m.x - storm.x, m.z - storm.z);
     const inStorm = storm.radius > 0 && distCur > storm.radius;
     const safe = this.t - this.lastThreat >= 3 && !inStorm;
     const channel = self.vitals.channel;
 
+    // --- Rotation need (decided first: it also steers fights)
+    const distNext = Math.hypot(m.x - storm.nextX, m.z - storm.nextZ);
+    const margin = Math.min(15, storm.nextRadius * 0.15);
+    // Hysteresis: once rotating, keep going until well inside. Without it a bot sitting on the margin flipped
+    // between rotate and loot every tick (opposite headings) and stood still for 15+ s.
+    const deeper = this.rotating ? 8 : 0;
+    const outsideNext = distNext > storm.nextRadius - margin - deeper;
+    const travel = Math.max(0, distNext - storm.nextRadius + margin) / 6;
+    const closingSoon = storm.closing && storm.phaseRemaining < 15 && distNext > storm.nextRadius * (this.rotating ? 0.6 : 0.7);
+    const urgent = closingSoon || (outsideNext && (this.urgentRotation || storm.closing || storm.phaseRemaining < travel + 25));
+    const rotate = outsideNext || closingSoon;
+    this.rotating = rotate;
+    this.urgentRotation = rotate && urgent;
+
     // --- Fight
     const weapon = self.weapon ? WEAPONS[self.weapon] : null;
     const hasAmmo = self.ammoInMag > 0 || self.reserve > 0;
-    if (target && weapon && hasAmmo) {
+    if (target && weapon && hasAmmo && !reacting) {
       const d = Math.hypot(target.x - m.x, target.z - m.z);
       if (d <= Math.min(weapon.maxRange, 150)) {
         this.state = 'fight';
-        return this.fight(view, target, weapon, d, inStorm);
+        return this.fight(view, target, weapon, d, inStorm || urgent);
       }
     }
     this.engaged = false;
@@ -340,7 +390,7 @@ class Bot implements DebuggableBotBrain {
     // --- Storm
     if (inStorm) {
       this.state = 'storm';
-      this.lootTarget = null;
+      this.dropLoot();
       const g = this.pointToward(m.x, m.z, storm.nextX, storm.nextZ, storm.nextRadius * 0.4);
       return buttons | this.navigate(view, g.x, g.z, !channelling);
     }
@@ -358,15 +408,6 @@ class Bot implements DebuggableBotBrain {
       return (buttons & ~(BTN.plate | BTN.medkit)) | this.navigate(view, downedMate.x, downedMate.z, true);
     }
 
-    // --- Rotation
-    const distNext = Math.hypot(m.x - storm.nextX, m.z - storm.nextZ);
-    const margin = Math.min(15, storm.nextRadius * 0.15);
-    const outsideNext = distNext > storm.nextRadius - margin;
-    const travel = Math.max(0, distNext - storm.nextRadius + margin) / 6;
-    const closingSoon = storm.closing && storm.phaseRemaining < 15 && distNext > storm.nextRadius * 0.7;
-    const urgent = closingSoon || (outsideNext && (storm.closing || storm.phaseRemaining < travel + 25));
-    const rotate = outsideNext || closingSoon;
-
     // --- Loot (skipped when the rotation is urgent; only nearby while rotating)
     if (!urgent && !channelling) {
       const loot = this.pickLoot(view, rotate ? 20 : 45, storm);
@@ -375,7 +416,7 @@ class Bot implements DebuggableBotBrain {
         return buttons | this.goLoot(view, loot);
       }
     } else if (urgent) {
-      this.lootTarget = null;
+      this.dropLoot();
     }
 
     if (rotate) {
@@ -384,12 +425,17 @@ class Bot implements DebuggableBotBrain {
       return buttons | this.navigate(view, g.x, g.z, urgent && !channelling);
     }
 
-    // --- Approach a visible enemy we can't reach yet
-    if (target && weapon && hasAmmo && target.life === 'alive') {
-      const d = Math.hypot(target.x - m.x, target.z - m.z);
-      if (d < 140 && !channelling) {
+    // --- Approach a visible enemy we can't reach yet, or where one was last seen (a few seconds' memory, so
+    // losing sight behind a ridge doesn't flip the bot between chasing and wandering the other way).
+    if (target && target.life === 'alive' && !reacting) this.lastKnown = { x: target.x, z: target.z, t: this.t };
+    const chase = target && target.life === 'alive' && !reacting ? target
+      : this.lastKnown && this.t - this.lastKnown.t < 6 ? this.lastKnown : null;
+    if (chase && weapon && hasAmmo && !channelling) {
+      const d = Math.hypot(chase.x - m.x, chase.z - m.z);
+      if (chase !== target && d < 4) this.lastKnown = null;
+      else if (d < 140) {
         this.state = 'travel';
-        return buttons | this.navigate(view, target.x, target.z, true);
+        return buttons | this.navigate(view, chase.x, chase.z, true);
       }
     }
 
@@ -398,6 +444,27 @@ class Bot implements DebuggableBotBrain {
   }
 
   // ---------------------------------------------------------------- combat
+  /** Would a player in this seat notice `p` this tick? Needs line of sight, plus view cone, earshot, damage or tracking. */
+  private notices(p: BotSeenPlayer, x: number, z: number): boolean {
+    if (!p.visible) return false;
+    if (p.id === this.targetId && this.t - this.lastTargetSeen < 1.5) return true;
+    if (this.t - this.lastHurt < HURT_AWARE_SECONDS) return true;
+    const dx = p.x - x, dz = p.z - z;
+    if (dx * dx + dz * dz <= HEARING_RANGE * HEARING_RANGE) return true;
+    return Math.abs(angleDiff(this.yaw, yawTo(x, z, p.x, p.z))) <= VIEW_HALF_ANGLE;
+  }
+
+  /** Nearest candidate, but keep the current target unless another one is much closer. */
+  private chooseTarget(list: BotSeenPlayer[], x: number, z: number): BotSeenPlayer | null {
+    if (!list.length) return null;
+    const best = nearest(list, x, z);
+    if (this.targetId === null || best.id === this.targetId) return best;
+    const cur = list.find(p => p.id === this.targetId);
+    if (!cur) return best;
+    const dCur = Math.hypot(cur.x - x, cur.z - z), dBest = Math.hypot(best.x - x, best.z - z);
+    return dBest < dCur * 0.6 - 2 ? best : cur;
+  }
+
   private trackTarget(target: BotSeenPlayer | null): void {
     if (target) {
       if (target.id !== this.targetId) {
@@ -421,16 +488,11 @@ class Bot implements DebuggableBotBrain {
     this.firedLast = false;
   }
 
-  private fight(view: BotView, target: BotSeenPlayer, weapon: WeaponDef, d: number, inStorm: boolean): number {
+  /** `rotateNow`: in the storm, or the rotation is urgent: keep shooting but move toward the next circle. */
+  private fight(view: BotView, target: BotSeenPlayer, weapon: WeaponDef, d: number, rotateNow: boolean): number {
     const self = view.self, m = self.move;
     let buttons = 0;
-    this.lootTarget = null;
-
-    // Reaction: keep doing what we were doing (just stand alert) until it passes.
-    if (this.t - this.seenSince < this.reaction) {
-      this.resetProgress(view);
-      return 0;
-    }
+    this.dropLoot();
 
     const eyeY = m.y + (Number.isFinite(m.eyeHeight) ? m.eyeHeight : 1.65);
     const aimY = target.y + (target.life === 'downed' ? 0.35 : 1.25);
@@ -447,9 +509,16 @@ class Bot implements DebuggableBotBrain {
     const tOn = this.t - this.engagedSince;
     const settle = 0.9 - 0.5 * this.skill;
     const decay = Math.exp(-tOn / settle);
+    // Residual wobble that never settles (no laser aim): re-rolled every 0.3–0.7 s, smaller with skill.
+    if (this.t >= this.driftUntil) {
+      const sd = (0.35 + 0.75 * (1 - this.skill)) * DEG * scale;
+      this.driftYaw = gaussian(this.rng) * sd;
+      this.driftPitch = gaussian(this.rng) * sd * 0.6;
+      this.driftUntil = this.t + this.rand(0.3, 0.7);
+    }
     const jitter = 0.25 * DEG * scale;
-    const wantYaw = idealYaw + this.err0Yaw * decay + gaussian(this.rng) * jitter;
-    const wantPitch = idealPitch + this.err0Pitch * decay + gaussian(this.rng) * jitter * 0.6;
+    const wantYaw = idealYaw + this.err0Yaw * decay + this.driftYaw + gaussian(this.rng) * jitter;
+    const wantPitch = idealPitch + this.err0Pitch * decay + this.driftPitch + gaussian(this.rng) * jitter * 0.6;
     const turnRate = (420 + 480 * this.skill) * DEG * this.dt;
     this.yaw = turnToward(this.yaw, wantYaw, turnRate);
     this.pitch = this.pitch + Math.max(-turnRate, Math.min(turnRate, wantPitch - this.pitch));
@@ -500,7 +569,7 @@ class Bot implements DebuggableBotBrain {
     // Movement
     const hurt = self.vitals.hp < 50 && self.vitals.hp + self.vitals.armor < 80;
     let moveYaw: number | null = null;
-    if (inStorm) {
+    if (rotateNow) {
       moveYaw = yawTo(m.x, m.z, view.storm.nextX, view.storm.nextZ);
     } else if (hurt && target.life === 'alive') {
       const b = nearestBuilding(view.island, m.x, m.z, 30);
@@ -536,11 +605,11 @@ class Bot implements DebuggableBotBrain {
     if (side !== 0) {
       const sideYaw = this.yaw + side * Math.PI / 2;
       const sd = yawDir(sideYaw);
-      if (blockedAt(view.island, m.x + sd.x * 1.5, m.z + sd.z * 1.5, m.y, this.edge)) { side = -side; this.strafeDir = side; }
+      if (blockedAt(view.island, m.x + sd.x * 1.5, m.z + sd.z * 1.5, m.y, this.edge, true)) { side = -side; this.strafeDir = side; }
     }
     if (fwd !== 0) {
       const fd = yawDir(this.yaw + (fwd < 0 ? Math.PI : 0));
-      if (blockedAt(view.island, m.x + fd.x * 1.5, m.z + fd.z * 1.5, m.y, this.edge)) fwd = 0;
+      if (blockedAt(view.island, m.x + fd.x * 1.5, m.z + fd.z * 1.5, m.y, this.edge, true)) fwd = 0;
     }
     if (fwd > 0) buttons |= BTN.forward;
     if (fwd < 0) buttons |= BTN.back;
@@ -551,6 +620,33 @@ class Bot implements DebuggableBotBrain {
   }
 
   // ---------------------------------------------------------------- slots
+  /**
+   * Re-sync `this.slot` with the server's active slot. Slot requests are edge-triggered (the arsenal only acts
+   * when the requested slot changes) and a pickup into an empty slot makes that slot active on its own, so the
+   * brain's idea of the active slot drifted: it then "chose" slot 0 for a swap while the server swapped slot 1,
+   * and the bot stood on the spot swapping two guns back and forth for the rest of the match.
+   * Also remembers a weapon that a swap dropped, so it is not picked straight back up.
+   */
+  private syncSlots(view: BotView): void {
+    const self = view.self;
+    const [a, b] = self.slots;
+    if (self.weapon !== null) {
+      const is = (s: typeof a) => !!s && s.weapon === self.weapon && s.rarity === self.rarity;
+      if (!is(self.slots[this.slot])) {
+        const other: 0 | 1 = this.slot === 0 ? 1 : 0;
+        if (is(self.slots[other])) this.slot = other;
+      }
+    }
+    for (let i = 0; i < 2; i++) {
+      const was = this.prevSlots[i], now = i === 0 ? a : b;
+      if (was && now && (was.weapon !== now.weapon || was.rarity !== now.rarity)) {
+        this.blacklist.set(`drop:${was.weapon}:${was.rarity}`, this.t + 30);
+      }
+    }
+    this.prevSlots[0] = a ? { weapon: a.weapon, rarity: a.rarity } : null;
+    this.prevSlots[1] = b ? { weapon: b.weapon, rarity: b.rarity } : null;
+  }
+
   private manageSlots(view: BotView): void {
     const self = view.self;
     if (this.lootTarget?.slot != null) return; // loot logic picks the slot for a weapon swap
@@ -605,12 +701,24 @@ class Bot implements DebuggableBotBrain {
       if (score > bestScore) { bestScore = score; best = { key, kind, id, x, y, z, since: this.t, nearSince: null, slot }; }
     };
     for (const l of view.loot) {
+      if (l.item.kind === 'weapon' && this.blacklist.has(`drop:${l.item.weapon}:${l.item.rarity}`)) continue;
       const slot = l.item.kind === 'weapon' ? upgradeSlot(view.self, l.item.weapon, l.item.rarity) : null;
       consider('floor', l.id, l.x, l.y, l.z, lootDesire(view.self, l.item), slot);
     }
     for (const c of view.containers) consider('container', c.id, c.x, c.y, c.z, c.kind === 'cache' ? 8 : 6, null);
+    const mem = this.lootMemory;
+    if (best && mem && mem.key === (best as LootTarget).key && this.t - this.lootMemoryAt < 5) {
+      (best as LootTarget).since = mem.since;
+      (best as LootTarget).nearSince = mem.nearSince;
+    }
     this.lootTarget = best;
     return best;
+  }
+
+  /** Abandon the loot target for now (another state took over); remembered briefly so its timers carry on. */
+  private dropLoot(): void {
+    if (this.lootTarget) { this.lootMemory = this.lootTarget; this.lootMemoryAt = this.t; }
+    this.lootTarget = null;
   }
 
   private goLoot(view: BotView, lt: LootTarget): number {
@@ -651,12 +759,14 @@ class Bot implements DebuggableBotBrain {
     const m = view.self.move, s = view.storm, island = view.island;
     const pois = island.pois;
     if (!pois.length) return null;
+    // Only POIs inside the next circle: one outside made the bot walk out, rotate back in, walk out again...
     const weights = pois.map(p => {
       const d = Math.hypot(p.x - m.x, p.z - m.z);
-      const inside = s.nextRadius <= 0 || Math.hypot(p.x - s.nextX, p.z - s.nextZ) < s.nextRadius - 10;
-      return Math.exp(-d / 250) * (1 + 0.4 * p.lootTier) * (inside ? 1 : 0.1) * (p === this.poi ? 0.05 : 1);
+      if (!poiInside(p, s)) return 0;
+      return Math.exp(-d / 250) * (1 + 0.4 * p.lootTier) * (p === this.poi ? 0.05 : 1);
     });
     const total = weights.reduce((a, b) => a + b, 0);
+    if (total <= 0) return null;
     let r = this.rng() * total;
     for (let i = 0; i < pois.length; i++) {
       r -= weights[i];
@@ -666,14 +776,28 @@ class Bot implements DebuggableBotBrain {
   }
 
   private travel(view: BotView, allowSprint: boolean): number {
-    const m = view.self.move;
-    if (!this.poi) {
+    const m = view.self.move, s = view.storm;
+    if (this.poi && !poiInside(this.poi, s)) { this.poi = null; this.wanderGoal = null; this.poiRetryAt = -Infinity; }
+    if (!this.poi && this.t >= this.poiRetryAt) {
       this.poi = this.choosePoi(view);
       this.visits = 0;
       this.visitsWanted = 3 + Math.floor(this.rng() * 4);
+      this.wanderGoal = null;
+      if (!this.poi) this.poiRetryAt = this.t + 5;
     }
     const poi = this.poi;
-    if (!poi) { this.state = 'wander'; this.resetProgress(view); return 0; }
+    if (!poi) {
+      // No POI left inside the next circle: roam inside it.
+      this.state = 'wander';
+      const wg = this.wanderGoal;
+      if (!wg || this.t > wg.until || Math.hypot(wg.x - m.x, wg.z - m.z) < 2.5 ||
+        (s.nextRadius > 0 && Math.hypot(wg.x - s.nextX, wg.z - s.nextZ) > s.nextRadius * 0.8)) {
+        const a = this.rng() * Math.PI * 2, r = Math.sqrt(this.rng()) * Math.max(0, s.nextRadius) * 0.6;
+        const c = clampToIsland(view.island, s.nextX + Math.cos(a) * r, s.nextZ + Math.sin(a) * r, EDGE + 6);
+        this.wanderGoal = { x: c.x, z: c.z, until: this.t + 15 };
+      }
+      return this.navigate(view, this.wanderGoal!.x, this.wanderGoal!.z, false);
+    }
     const dPoi = Math.hypot(poi.x - m.x, poi.z - m.z);
     if (!this.wanderGoal && dPoi > poi.radius * 0.5) {
       this.state = 'travel';
@@ -745,8 +869,12 @@ class Bot implements DebuggableBotBrain {
       if (this.t > this.detour.until || Math.hypot(this.detour.x - m.x, this.detour.z - m.z) < 2) this.detour = null;
       else { tx = this.detour.x; tz = this.detour.z; }
     }
-    const dist = Math.hypot(tx - m.x, tz - m.z);
+    let dist = Math.hypot(tx - m.x, tz - m.z);
     if (dist < 0.8) { this.resetProgress(view); this.levelPitch(); return 0; }
+    if (!this.detour) {
+      const c = cornerAround(island, m.x, m.z, tx, tz, m.y, 40, 1.6);
+      if (c) { tx = c.x; tz = c.z; dist = Math.hypot(tx - m.x, tz - m.z); }
+    }
     const want = yawTo(m.x, m.z, tx, tz);
     const head = dist < 3 ? want : steer(island, m.x, m.z, m.y, want, this.edge, this.prefer);
     this.yaw = turnToward(this.yaw, head, 600 * DEG * this.dt);
@@ -797,6 +925,11 @@ class Bot implements DebuggableBotBrain {
     }
     return this.t < this.jumpUntil;
   }
+}
+
+/** Is the POI comfortably inside the next safe circle (always, once the storm has no next circle)? */
+function poiInside(p: Poi, s: BotView['storm']): boolean {
+  return s.nextRadius <= 0 || Math.hypot(p.x - s.nextX, p.z - s.nextZ) < s.nextRadius - 10;
 }
 
 function nearest<T extends { x: number; z: number }>(list: T[], x: number, z: number): T {

@@ -8,7 +8,7 @@
  */
 import * as THREE from 'three';
 import type { AssetManagerApi, Quality, WorldViewApi, WorldViewFactory } from '../types';
-import type { Building, Island } from '../../../shared/src/island';
+import { bridgeDeckY, type Building, type Island } from '../../../shared/src/island';
 import { fbm, hash2 } from '../../../shared/src/rng';
 import { proceduralExtras } from '../assets/procedural';
 
@@ -59,6 +59,42 @@ class BoxSoup {
         this.col.push(this.c.r, this.c.g, this.c.b);
       }
     }
+  }
+
+  /**
+   * A box swept between two top-centre points (may slope along its length), `w` wide horizontally
+   * and `h` thick straight down. Used for sloped bridge deck segments, kerbs and rails.
+   */
+  slab(a: number[], b: number[], w: number, h: number, color: number | THREE.Color): void {
+    if (typeof color === 'number') this.c.setHex(color);
+    else this.c.copy(color);
+    const dx = b[0] - a[0], dz = b[2] - a[2];
+    const len = Math.hypot(dx, dz) || 1;
+    const px = (-dz / len) * (w / 2), pz = (dx / len) * (w / 2);
+    // Corners: [end][side][top/bottom].
+    const v = (e: number[], side: number, top: boolean) => [e[0] + px * side, e[1] - (top ? 0 : h), e[2] + pz * side];
+    const A = [v(a, -1, true), v(a, 1, true), v(a, 1, false), v(a, -1, false)];
+    const B = [v(b, -1, true), v(b, 1, true), v(b, 1, false), v(b, -1, false)];
+    const quad = (q: number[][], out: number[]) => {
+      // Orient the face so its normal points away from the slab centre (`out`).
+      const e1 = [q[1][0] - q[0][0], q[1][1] - q[0][1], q[1][2] - q[0][2]];
+      const e2 = [q[2][0] - q[0][0], q[2][1] - q[0][1], q[2][2] - q[0][2]];
+      let n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+      if (n[0] * out[0] + n[1] * out[1] + n[2] * out[2] < 0) { q = [q[0], q[3], q[2], q[1]]; n = n.map(c => -c); }
+      const nl = Math.hypot(n[0], n[1], n[2]) || 1;
+      for (const idx of [0, 1, 2, 0, 2, 3]) {
+        this.pos.push(q[idx][0], q[idx][1], q[idx][2]);
+        this.nor.push(n[0] / nl, n[1] / nl, n[2] / nl);
+        this.col.push(this.c.r, this.c.g, this.c.b);
+      }
+    };
+    const ux = dx / len, uz = dz / len, sx = px / (w / 2), sz = pz / (w / 2);
+    quad([A[0], A[1], B[1], B[0]], [0, 1, 0]); // top
+    quad([A[3], A[2], B[2], B[3]], [0, -1, 0]); // bottom
+    quad([A[1], A[2], B[2], B[1]], [sx, 0, sz]); // side +
+    quad([A[0], A[3], B[3], B[0]], [-sx, 0, -sz]); // side -
+    quad([A[0], A[1], A[2], A[3]], [-ux, 0, -uz]); // end a
+    quad([B[0], B[1], B[2], B[3]], [ux, 0, uz]); // end b
   }
 
   geometry(): THREE.BufferGeometry {
@@ -298,28 +334,41 @@ function buildBridges(island: Island): THREE.Mesh | null {
   for (const b of island.bridges) {
     const rot = Math.atan2(b.dirX, b.dirZ);
     const perpX = -b.dirZ, perpZ = b.dirX;
-    soup.box(b.x, b.y - 0.4, b.z, b.width, 0.76, b.length, concrete, rot);
-    soup.box(b.x, b.y - 0.01, b.z, b.width - 0.8, 0.02, b.length, asphalt, rot);
-    for (const side of [1, -1]) {
-      const ox = perpX * side * (b.width / 2 - 0.15), oz = perpZ * side * (b.width / 2 - 0.15);
-      soup.box(b.x + ox, b.y + 0.95, b.z + oz, 0.14, 0.12, b.length, rail, rot); // top rail
-      soup.box(b.x + ox, b.y + 0.15, b.z + oz, 0.3, 0.3, b.length, concrete, rot); // kerb
-      const posts = Math.max(2, Math.round(b.length / 3));
-      for (let i = 0; i <= posts; i++) {
-        const t = (i / posts - 0.5) * b.length;
-        soup.box(b.x + ox + b.dirX * t, b.y + 0.5, b.z + oz + b.dirZ * t, 0.1, 0.9, 0.1, rail, rot);
+    // The deck follows b.profile: one sloped slab per profile station, matching island.surfaceAt.
+    const at = (along: number, side = 0, lift = 0): number[] => [
+      b.x + b.dirX * along + perpX * side, bridgeDeckY(b, along) + lift, b.z + b.dirZ * along + perpZ * side,
+    ];
+    const segs = b.profile.length - 1;
+    const railOff = b.width / 2 - 0.15;
+    for (let j = 0; j < segs; j++) {
+      const s0 = (j / segs - 0.5) * b.length, s1 = ((j + 1) / segs - 0.5) * b.length;
+      soup.slab(at(s0, 0, -0.02), at(s1, 0, -0.02), b.width, 0.76, concrete);
+      soup.slab(at(s0), at(s1), b.width - 0.8, 0.02, asphalt);
+      for (const side of [1, -1]) {
+        soup.slab(at(s0, side * railOff, 1.01), at(s1, side * railOff, 1.01), 0.14, 0.12, rail); // top rail
+        soup.slab(at(s0, side * railOff, 0.3), at(s1, side * railOff, 0.3), 0.3, 0.3, concrete); // kerb
       }
     }
-    // Pylons into the water.
+    for (const side of [1, -1]) {
+      const posts = Math.max(2, Math.round(b.length / 3));
+      for (let i = 0; i <= posts; i++) {
+        const p = at((i / posts - 0.5) * b.length, side * railOff, 0.5);
+        soup.box(p[0], p[1], p[2], 0.1, 0.9, 0.1, rail, rot);
+      }
+    }
+    // Pylons where the deck is well above the ground/riverbed, roughly every 14 m.
     const piers = Math.max(1, Math.floor(b.length / 14));
     for (let i = 1; i < piers + 1; i++) {
       const t = (i / (piers + 1) - 0.5) * b.length;
+      const c = at(t);
+      const ground = island.heightAt(c[0], c[2]);
+      if (c[1] - ground < 1.5) continue;
       for (const side of [1, -1]) {
         const ox = perpX * side * (b.width / 2 - 1), oz = perpZ * side * (b.width / 2 - 1);
-        const top = b.y - 0.78, bottom = -8;
-        soup.box(b.x + b.dirX * t + ox, (top + bottom) / 2, b.z + b.dirZ * t + oz, 0.9, top - bottom, 0.9, pylon, rot);
+        const top = c[1] - 0.78, bottom = Math.min(ground, 0) - 1;
+        soup.box(c[0] + ox, (top + bottom) / 2, c[2] + oz, 0.9, top - bottom, 0.9, pylon, rot);
       }
-      soup.box(b.x + b.dirX * t, b.y - 1.0, b.z + b.dirZ * t, b.width - 1, 0.5, 0.8, pylon, rot); // cap beam
+      soup.box(c[0], c[1] - 1.0, c[2], b.width - 1, 0.5, 0.8, pylon, rot); // cap beam
     }
   }
   const mesh = new THREE.Mesh(soup.geometry(), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, flatShading: true }));

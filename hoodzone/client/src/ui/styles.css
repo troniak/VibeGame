@@ -243,6 +243,33 @@ kbd {
 }
 .hz-row-control { display: flex; align-items: center; gap: 10px; }
 .hz-row-toggle .hz-row-control { justify-content: flex-end; }
+.hz-row.is-disabled { cursor: default; opacity: 0.5; }
+.hz-row.is-disabled .hz-row-label { line-height: 1.15; }
+.hz-row.is-disabled .hz-slider { cursor: not-allowed; }
+.hz-row-note {
+  grid-column: 2;
+  font: 500 12px/1.2 var(--hz-font);
+  letter-spacing: 0.04em;
+  text-transform: none;
+  color: var(--hz-dim);
+}
+
+/* Shown over the restored start screen / menu / map when the browser refused pointer lock. */
+.hz-lock-hint {
+  position: absolute;
+  left: 50%;
+  bottom: 9vh;
+  transform: translateX(-50%);
+  z-index: 5;
+  padding: 10px 18px;
+  background: var(--hz-panel-solid);
+  border-top: 2px solid var(--hz-accent);
+  font: 600 16px/1.2 var(--hz-font);
+  letter-spacing: 0.04em;
+  color: #fff;
+  pointer-events: none;
+  white-space: nowrap;
+}
 .hz-value { min-width: 52px; text-align: right; font-variant-numeric: tabular-nums; color: var(--hz-accent); font-weight: 700; }
 
 .hz-slider {

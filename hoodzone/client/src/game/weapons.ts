@@ -14,6 +14,7 @@ import {
 import type { AssetManagerApi, GameEvents, HitKind, InputApi, Settings } from '../types';
 import { ShotEffects } from './effects';
 import { type Aabb, clamp, damp, DEG, rayAabb, rayHeightfield, sampleCone, strongerHit } from './math';
+import type { PropColliders } from './colliders';
 import type { Player } from './player';
 import type { TargetManager } from './targets';
 import { ViewModel } from './viewmodel';
@@ -118,7 +119,7 @@ export class Inventory {
 
 // ---------- World hit tests ----------
 
-export type WorldHitKind = 'terrain' | 'water' | 'building';
+export type WorldHitKind = 'terrain' | 'water' | 'building' | 'prop';
 
 const aabbCache = new WeakMap<Island, Aabb[]>();
 function buildingBoxes(island: Island): Aabb[] {
@@ -132,8 +133,10 @@ function buildingBoxes(island: Island): Aabb[] {
   return boxes;
 }
 
-/** Closest terrain / water / building hit along a ray (dir unit length), or null. */
-export function traceWorld(island: Island, o: THREE.Vector3, d: THREE.Vector3, maxT: number): { t: number; kind: WorldHitKind } | null {
+/** Closest terrain / water / building / prop (trees, rocks, crates) hit along a ray (dir unit length), or null. */
+export function traceWorld(
+  island: Island, o: THREE.Vector3, d: THREE.Vector3, maxT: number, props: PropColliders | null = null,
+): { t: number; kind: WorldHitKind } | null {
   let best: { t: number; kind: WorldHitKind } | null = null;
   const terrainT = rayHeightfield(island.heightAt, o, d, maxT, { step: 1, waterLevel: 0, ceiling: 80 });
   if (terrainT !== null) {
@@ -144,6 +147,10 @@ export function traceWorld(island: Island, o: THREE.Vector3, d: THREE.Vector3, m
   for (const box of buildingBoxes(island)) {
     const t = rayAabb(o, d, box, best ? best.t : maxT);
     if (t !== null && t > 0 && (!best || t < best.t)) best = { t, kind: 'building' };
+  }
+  if (props) {
+    const t = props.raycast(o, d, best ? best.t : maxT);
+    if (t !== null && (!best || t < best.t)) best = { t, kind: 'prop' };
   }
   return best;
 }
@@ -161,12 +168,20 @@ export interface WeaponSystemOptions {
   inventory: Inventory;
   targets: TargetManager;
   settings: Settings;
+  /** World props that block shots (trees, rocks, crates). Optional; see WeaponSystem.setColliders. */
+  colliders?: PropColliders | null;
 }
 
 const BLOOM_DECAY = 4;      // degrees per second
 const BLOOM_MAX = 8;
 const ADS_SPEED = 1 / 0.18; // full ADS transition in ~0.18 s
 const SWAP_LOCK = 0.28;
+/** Most shots an automatic weapon may fire in one (long) frame, so a hitch can't dump the mag. */
+const MAX_SHOTS_PER_FRAME = 3;
+/** Accumulated wheel delta (≈ pixels, see Input) needed for one weapon swap. */
+const WHEEL_SWAP_THRESHOLD = 50;
+/** Wheel accumulator resets after this long without wheel input. */
+const WHEEL_IDLE_RESET = 0.2;
 
 export class WeaponSystem {
   readonly viewmodel: ViewModel;
@@ -188,11 +203,14 @@ export class WeaponSystem {
   private lastShot = 99;
   private recoilDebt = 0;
   private wheelCooldown = 0;
+  private wheelAccum = 0;
+  private wheelIdle = 0;
   private dryToastCooldown = 0;
   /** Semi/pump/bolt: a click slightly before the weapon is ready still fires when it is. */
   private triggerBuffer = 0;
   private seenVersion = -1;
-  private lastLook = { dx: 0, dy: 0 };
+  /** Latest look delta for the viewmodel sway: copied in update(), zeroed after render(). Reused, never reallocated. */
+  private readonly lastLook = { dx: 0, dy: 0 };
 
   private readonly origin = new THREE.Vector3();
   private readonly fwd = new THREE.Vector3();
@@ -200,14 +218,20 @@ export class WeaponSystem {
   private readonly end = new THREE.Vector3();
   private readonly muzzle = new THREE.Vector3();
 
+  private props: PropColliders | null;
+
   constructor(private readonly o: WeaponSystemOptions) {
     this.settings = o.settings;
+    this.props = o.colliders ?? null;
     this.viewmodel = new ViewModel(o.camera, o.assets);
     this.effects = new ShotEffects(o.scene);
     this.syncWeapon();
   }
 
   applySettings(s: Settings): void { this.settings = s; }
+
+  /** Props that block shots and stop tracers. Pass null to disable. */
+  setColliders(c: PropColliders | null): void { this.props = c; }
 
   private get inv(): Inventory { return this.o.inventory; }
 
@@ -263,9 +287,13 @@ export class WeaponSystem {
 
   /** Simulation step: input → firing, reload, swap, channels. */
   update(dt: number, input: InputApi, player: Player, look: { dx: number; dy: number }): void {
-    this.lastLook = look;
+    this.lastLook.dx = look.dx;
+    this.lastLook.dy = look.dy;
     this.syncWeapon();
-    this.cooldown = Math.max(0, this.cooldown - dt);
+    // While the gun is cycling the cooldown may dip below 0 this frame: the overshoot carries into the
+    // next shot so fire rate is frame-rate independent. A gun that was already ready starts at 0, and
+    // the cooldown is clamped back to >= 0 after the fire step, so idle time is never banked.
+    this.cooldown = this.cooldown > 0 ? this.cooldown - dt : 0;
     this.swapLock = Math.max(0, this.swapLock - dt);
     this.wheelCooldown = Math.max(0, this.wheelCooldown - dt);
     this.dryToastCooldown = Math.max(0, this.dryToastCooldown - dt);
@@ -278,10 +306,18 @@ export class WeaponSystem {
     if (input.pressed('Digit1')) wantSlot = 0;
     if (input.pressed('Digit2')) wantSlot = 1;
     if (input.pressed('KeyQ')) wantSlot = this.inv.active === 0 ? 1 : 0;
+    // Accumulate wheel delta so trackpads (many tiny deltas) don't swap repeatedly.
     const wheel = input.consumeWheel();
-    if (Math.abs(wheel) > 0 && this.wheelCooldown <= 0) {
+    if (wheel !== 0) {
+      this.wheelIdle = 0;
+      this.wheelAccum += wheel;
+    } else if ((this.wheelIdle += dt) >= WHEEL_IDLE_RESET) {
+      this.wheelAccum = 0;
+    }
+    if (Math.abs(this.wheelAccum) >= WHEEL_SWAP_THRESHOLD && this.wheelCooldown <= 0) {
       wantSlot = this.inv.active === 0 ? 1 : 0;
       this.wheelCooldown = 0.15;
+      this.wheelAccum = 0;
     }
     if (wantSlot !== null && this.inv.select(wantSlot)) {
       this.channel = null;
@@ -319,7 +355,12 @@ export class WeaponSystem {
       if (trigger && this.cooldown <= 0 && this.swapLock <= 0 && !this.reloading) {
         this.triggerBuffer = 0;
         if (slot.ammoInMag > 0) {
-          this.fire(player);
+          // Automatic weapons may fire several shots in one frame to keep the nominal rpm at low fps.
+          let shots = 0;
+          do {
+            this.fire(player);
+            shots++;
+          } while (def.mode === 'auto' && this.cooldown <= 0 && slot.ammoInMag > 0 && shots < MAX_SHOTS_PER_FRAME);
         } else if (input.pressed('Mouse0')) {
           if (!this.startReload() && this.dryToastCooldown <= 0) {
             this.o.events.onToast(`Out of ${AMMO_NAMES[def.ammo].toLowerCase()}`);
@@ -327,9 +368,11 @@ export class WeaponSystem {
           }
         }
       }
-      // Auto-reload when the magazine runs dry.
-      if (slot.ammoInMag === 0 && !this.reloading && this.cooldown <= 0 && this.inv.ammo[def.ammo] > 0) this.startReload();
+      // Auto-reload when the magazine runs dry — but never over a heal/plate channel; it kicks in
+      // once the channel finishes or is cancelled. (A manual R or a trigger pull still cancels it.)
+      if (slot.ammoInMag === 0 && !this.reloading && !this.channel && this.cooldown <= 0 && this.inv.ammo[def.ammo] > 0) this.startReload();
     }
+    this.cooldown = Math.max(0, this.cooldown);
 
     // --- Recoil recovery: pull the view back down part of the way once the trigger is released ---
     if (this.recoilDebt > 0 && this.lastShot > 0.08) {
@@ -400,7 +443,7 @@ export class WeaponSystem {
     const { camera, island, targets, events } = this.o;
     this.channel = null;
     slot.ammoInMag--;
-    this.cooldown = fireIntervalSeconds(def);
+    this.cooldown += fireIntervalSeconds(def);
     this.lastShot = 0;
     events.onSound({ kind: 'fire', weapon: slot.weapon, local: true });
 
@@ -415,7 +458,7 @@ export class WeaponSystem {
     for (let i = 0; i < def.pellets; i++) {
       const s = sampleCone(this.fwd, cone, Math.random(), Math.random());
       this.dir.set(s.x, s.y, s.z).normalize();
-      const world = traceWorld(island, this.origin, this.dir, def.maxRange);
+      const world = traceWorld(island, this.origin, this.dir, def.maxRange, this.props);
       const reach = world ? world.t : def.maxRange;
       const hit = targets.raycast(this.origin, this.dir, reach);
       if (hit) {
@@ -428,7 +471,7 @@ export class WeaponSystem {
         this.end.copy(hit.point);
       } else if (world) {
         this.end.copy(this.origin).addScaledVector(this.dir, world.t);
-        this.effects.impact(this.end, world.kind === 'water' ? 0xd8ecf5 : world.kind === 'building' ? 0xb9b4aa : 0xb8a888, world.kind === 'water' ? 0.7 : 0.45);
+        this.effects.impact(this.end, world.kind === 'water' ? 0xd8ecf5 : world.kind === 'building' || world.kind === 'prop' ? 0xb9b4aa : 0xb8a888, world.kind === 'water' ? 0.7 : 0.45);
       } else {
         this.end.copy(this.origin).addScaledVector(this.dir, def.maxRange);
       }
@@ -473,7 +516,8 @@ export class WeaponSystem {
       lookDx: this.lastLook.dx,
       lookDy: this.lastLook.dy,
     });
-    this.lastLook = { dx: 0, dy: 0 };
+    this.lastLook.dx = 0;
+    this.lastLook.dy = 0;
     this.effects.update(dt);
   }
 }

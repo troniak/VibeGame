@@ -8,6 +8,7 @@
  * Gulag fighters are placed in one lane of the arena, the redeployed winner is kept topped up (so a bot can't
  * end the run early) and, if one bot team is left at the end, it is placed in front of the winner.
  */
+import { publicPlayerId } from '../server/src/lobby/identity';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { Match, type MatchPlayer } from '../server/src/match/Match';
@@ -122,7 +123,7 @@ describe('Phase 3 end to end (headless, real Match + real bot brains)', () => {
       }
       for (const { playerId, snap } of out.snapshots) { last.set(playerId, snap); events.get(playerId)!.push(...snap.events); }
       if (out.results) { results = out.results; resultTick = match.tick; }
-      if (god && p1().vitals.life === 'alive' && p1().space === 0) { p1().vitals.hp = 100; }
+      if (god && p1().vitals.life === 'alive' && p1().space === 0) { p1().vitals.hp = 100; p1().vitals.armor = 150; }
       return out;
     };
     const time = () => match.tick * TICK_SECONDS;
@@ -273,13 +274,16 @@ describe('Phase 3 end to end (headless, real Match + real bot brains)', () => {
     expect(p2().zone).toBe('island');
     expect(p2().vitals.life).toBe('dead');
     expect(last.get(H2)!.self.gulag).toBeNull();
+    // From here on H1 is kept at full HP so the bots (who can shoot a player under a parachute) can't
+    // end the run early; the flow itself (landing, Gulag closing, placements) is real.
+    god = true;
     for (let i = 0; i < 60 * TICK_RATE && p1().move.air !== null; i++) step();
+    expect(p1().vitals.life).toBe('alive');
     expect(p1().move.air).toBeNull();
     expect(p1().vitals.hp).toBe(100);
     expect(time()).toBeLessThan(closeAt);
 
     // --- 7. the Gulag closes when Circle 3 starts shrinking -----------------------------------------------
-    god = true;
     let closedAt = -1;
     while (closedAt < 0 && !match.finished) {
       // H1 walks toward the next safe circle.
@@ -463,7 +467,7 @@ describe('Phase 3 end to end (real GameServer over WebSockets)', () => {
     expect(out.self.ack).toBeGreaterThanOrEqual(1);
     expect(out.self.move.y).toBeLessThan(route.altitude);
     // B (no inputs, still aboard) sees A falling.
-    const seen = await waitSnap(b, s => s.entities.some(e => e.id === H1 && e.air === 'freefall'), 2000);
+    const seen = await waitSnap(b, s => s.entities.some(e => e.id === publicPlayerId(H1) && e.air === 'freefall'), 2000);
     expect(seen.self.move.air).toBe('plane');
     // A keeps falling even while its client sends nothing (stalled-input fix): the height keeps dropping.
     const y0 = a.snaps.at(-1)!.self.move.y;

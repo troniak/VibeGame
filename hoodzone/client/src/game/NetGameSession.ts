@@ -14,11 +14,13 @@
  * The camera always uses rotation order 'YXZ' with rotation.y = -yaw (main.ts derives the audio listener from it).
  */
 import * as THREE from 'three';
+import { buildPropColliders, type PropColliders } from '../../../shared/src/colliders';
 import type { Island } from '../../../shared/src/island';
 import type { LootLayout } from '../../../shared/src/loot';
 import {
-  BTN, DOWNED_SPEED_SCALE, INTERP_DELAY_MS, REVIVE_RANGE,
-  type AirPhase, type EntitySnap, type MatchEvent, type MatchStart, type MoveOptions, type PlayerInput, type Snapshot, type Zone,
+  BTN, DOWNED_SPEED_SCALE, INTERP_DELAY_MS, REVIVE_RANGE, REVIVE_SECONDS,
+  type AirPhase, type EntitySnap, type MatchEvent, type MatchResult, type MatchStart, type MoveOptions, type PlayerInput, type Snapshot,
+  type Vitals, type Zone,
 } from '../../../shared/src/protocol';
 import { currentSpread, lookDirection, raycastWorld } from '../../../shared/src/combat';
 import { heightAboveGround, planeAt } from '../../../shared/src/drop';
@@ -30,6 +32,7 @@ import { Predictor } from '../net/prediction';
 import { SnapshotBuffer } from '../net/interpolation';
 import type { AssetManagerApi, GameEvents, GameSessionApi, HitKind, HudState, InputApi, Settings, WeaponSlotView } from '../types';
 import { GulagView } from '../world/GulagView';
+import { killFeedLine } from '../ui/Hud';
 import { StormWall } from '../world/StormWall';
 import {
   airHud, airPrompt, airTransition, airTransitionCue, gulagCues, planeTimeAt, selfCues, windStrength,
@@ -62,6 +65,40 @@ const WIND_FOV = 14;
 const DEPLOY_PRESS_MS = 1500;
 /** Air buttons: steering + Space only. Nothing else works airborne. */
 const AIR_BUTTONS = BTN.forward | BTN.back | BTN.left | BTN.right | BTN.jump;
+/** Must match server/src/match/Match.ts CHANNEL_SPEED (movement while plating / healing / reviving). */
+const CHANNEL_SPEED = 0.55;
+/** Accumulated wheel delta (about pixels) for one weapon swap, so trackpads don't swap every frame. */
+const WHEEL_SWAP_THRESHOLD = 50;
+const WHEEL_IDLE_RESET = 0.2;
+
+/**
+ * Held keys → PlayerInput.buttons. Plate X / 4, medkit H / 5, interact + revive F / E; 1 / 2 / Q / wheel
+ * switch slots elsewhere. Crouch is C only: Ctrl would turn Ctrl+W (crouch + forward) into closing the tab.
+ */
+export function buttonsFromInput(input: Pick<InputApi, 'down'>): number {
+  let b = 0;
+  if (input.down('KeyW') || input.down('ArrowUp')) b |= BTN.forward;
+  if (input.down('KeyS') || input.down('ArrowDown')) b |= BTN.back;
+  if (input.down('KeyA') || input.down('ArrowLeft')) b |= BTN.left;
+  if (input.down('KeyD') || input.down('ArrowRight')) b |= BTN.right;
+  if (input.down('Space')) b |= BTN.jump;
+  if (input.down('ShiftLeft') || input.down('ShiftRight')) b |= BTN.sprint;
+  if (input.down('KeyC')) b |= BTN.crouch;
+  if (input.down('Mouse0')) b |= BTN.fire;
+  if (input.down('Mouse2')) b |= BTN.ads;
+  if (input.down('KeyR')) b |= BTN.reload;
+  if (input.down('KeyF') || input.down('KeyE')) b |= BTN.interact;
+  if (input.down('KeyX') || input.down('Digit4')) b |= BTN.plate;
+  if (input.down('KeyH') || input.down('Digit5')) b |= BTN.medkit;
+  return b;
+}
+
+/** Mirrors the server's MoveOptions (Match.applyInput) exactly; any difference mispredicts every input. */
+export function netMoveOptions(v: Pick<Vitals, 'life' | 'channel'>, buttons: number): MoveOptions {
+  if (v.life === 'downed') return { ads: false, speedScale: DOWNED_SPEED_SCALE, canSprint: false };
+  const channel = v.channel !== null;
+  return { ads: (buttons & BTN.ads) !== 0, speedScale: channel ? CHANNEL_SPEED : 1, canSprint: !channel };
+}
 
 export interface NetGameSessionOptions {
   scene: THREE.Scene;
@@ -95,6 +132,10 @@ export class NetGameSession implements GameSessionApi {
   private yaw = 0;
   private pitch = 0;
   private slot: 0 | 1 = 0;
+  /** Slot last sent to the server, the input seq that first carried it, and the server's last reported active slot. */
+  private sentSlot: 0 | 1 = 0;
+  private slotRequestSeq = 0;
+  private serverActive: 0 | 1 = 0;
   private adsT = 0;
   private bloom = 0;
   private fireCooldown = 0;
@@ -109,8 +150,12 @@ export class NetGameSession implements GameSessionApi {
   private readonly killFeed: string[] = [];
   private readonly pings: { x: number; z: number }[] = [];
   private remoteView: EntitySnap[] = [];
-  private unsubscribe: () => void;
+  /** Seconds since a teammate started reviving us (the server only says who; progress is timed locally). */
+  private reviveT = 0;
+  private wheelAccum = 0;
+  private wheelIdle = 0;
   private disposed = false;
+  private unsubscribe: () => void;
   // Phase 3
   private zone: Zone = 'island';
   private arena: Island | null = null;
@@ -133,7 +178,9 @@ export class NetGameSession implements GameSessionApi {
     camera.updateProjectionMatrix();
     for (const p of start.players) { this.names.set(p.id, p.name); this.teams.set(p.id, p.team); this.lifeById.set(p.id, 'alive'); }
 
-    this.predictor = new Predictor(island);
+    // Same prop set as the server's Match (all trees, every crate/cache), so prediction agrees with it.
+    this.islandProps = buildPropColliders(island, loot.containers);
+    this.predictor = new Predictor(island, undefined, this.islandProps);
     this.loot = new LootManager(scene, assets, island, loot);
     this.remotes = new RemotePlayers(scene, assets, start.team);
     this.viewmodel = new ViewModel(camera, assets);
@@ -157,11 +204,13 @@ export class NetGameSession implements GameSessionApi {
 
   // ---------- Snapshots ----------
 
-  private moveOptions(s: Snapshot): MoveOptions {
-    const v = s.self.vitals;
-    if (v.life === 'downed') return { ads: false, speedScale: DOWNED_SPEED_SCALE, canSprint: false };
-    const channel = v.channel !== null;
-    return { ads: this.adsT > 0.5, speedScale: channel ? 0.55 : 1, canSprint: !channel && s.self.reload === null };
+  /** Been to the Gulag this match (it is once per match), so a later elimination is final. */
+  private gulagUsed = false;
+  /** Kestrel Isle's static props (trees, rocks, crates), as the server's Match builds them. */
+  private readonly islandProps: PropColliders;
+
+  private moveOptions(s: Snapshot, buttons: number): MoveOptions {
+    return netMoveOptions(s.self.vitals, buttons);
   }
 
   private onSnapshot(snap: Snapshot): void {
@@ -169,6 +218,7 @@ export class NetGameSession implements GameSessionApi {
     const prev = this.latest;
     const first = prev === null;
     this.latest = snap;
+    if (snap.self.gulag) this.gulagUsed = true;
     const zone: Zone = snap.self.zone ?? 'island';
     const zoneChanged = zone !== this.zone;
     if (zoneChanged) this.enterZone(zone, snap);
@@ -182,10 +232,16 @@ export class NetGameSession implements GameSessionApi {
       this.yaw = snap.self.move.yaw;
       this.pitch = snap.self.move.pitch;
       this.slot = snap.self.active;
+      this.serverActive = snap.self.active;
     } else if (!zoneChanged) {
-      this.predictor.reconcile(snap.self, this.moveOptions(snap));
+      // Adopt a server-side switch (pickup into an empty slot) once the server has seen our latest slot request.
+      if (snap.self.active !== this.serverActive && snap.self.ack >= this.slotRequestSeq) this.slot = snap.self.active;
+      this.serverActive = snap.self.active;
+      this.predictor.reconcile(snap.self, this.moveOptions(snap, this.opts.input.down('Mouse2') ? BTN.ads : 0));
       // Leaving the plane: the predicted state sat at the last plane position, so don't smooth from it.
       if (prevAir !== nextAir && prevAir === 'plane') this.predictor.clearOffset();
+    } else {
+      this.serverActive = snap.self.active;
     }
 
     // Loot lives on the island; ignore anything sent while we are in the arena.
@@ -211,7 +267,8 @@ export class NetGameSession implements GameSessionApi {
     if (this.opts.world) this.opts.world.root.visible = !gulag;
     this.loot.setVisible(!gulag);
     this.storm.root.visible = !gulag;
-    this.predictor.setIsland(this.island, snap.self.move, snap.self.ack);
+    // The arena has no props; back on the island, collide with the same prop set as the server again.
+    this.predictor.setIsland(this.island, snap.self.move, snap.self.ack, gulag ? null : this.islandProps);
     this.buffer.clear();
     this.remoteView = [];
     this.effects.clear();
@@ -248,8 +305,8 @@ export class NetGameSession implements GameSessionApi {
     switch (ev.type) {
       case 'kill': {
         this.lifeById.set(ev.victim, 'dead');
-        const how = ev.cause === 'weapon' && ev.weapon ? ` (${WEAPONS[ev.weapon].name})` : ev.cause === 'storm' ? ' (storm)' : ev.cause === 'bleed' ? ' (bled out)' : ev.cause === 'fall' ? ' (fall)' : '';
-        this.pushFeed(ev.killer ? `${this.name(ev.killer)} ⟶ ${this.name(ev.victim)}${how}` : `${this.name(ev.victim)} was eliminated${how}`);
+        const how = ev.weapon ? WEAPONS[ev.weapon].name : null;
+        this.pushFeed(killFeedLine(ev.killer ? this.name(ev.killer) : null, this.name(ev.victim), how, ev.cause));
         if (ev.victim === this.selfId) {
           const toGulag = this.opts.start.config.gulag && snap.gulagOpen && !snap.self.gulag && this.zone === 'island';
           events.onToast(toGulag ? 'You were eliminated. Heading to the Gulag…' : 'You were eliminated');
@@ -272,6 +329,7 @@ export class NetGameSession implements GameSessionApi {
         break;
       }
       case 'damaged':
+        // Damage taken. The hitmarker is for hits we land, so it is not shown here.
         events.onSound({ kind: 'hurt' });
         break;
       case 'toast':
@@ -323,29 +381,22 @@ export class NetGameSession implements GameSessionApi {
     // Slots.
     if (input.pressed('Digit1')) this.slot = 0;
     if (input.pressed('Digit2')) this.slot = 1;
-    if (input.pressed('KeyQ') || Math.abs(input.consumeWheel()) > 0) this.slot = this.slot === 0 ? 1 : 0;
+    const wheel = input.consumeWheel();
+    if (wheel !== 0) { this.wheelIdle = 0; this.wheelAccum += wheel; }
+    else if ((this.wheelIdle += dt) >= WHEEL_IDLE_RESET) this.wheelAccum = 0;
+    let swap = input.pressed('KeyQ');
+    if (Math.abs(this.wheelAccum) >= WHEEL_SWAP_THRESHOLD) { this.wheelAccum = 0; swap = true; }
+    if (swap) this.slot = this.slot === 0 ? 1 : 0;
     if (!self.slots[this.slot]) this.slot = self.slots[0] ? 0 : 1;
 
-    let b = 0;
-    if (input.down('KeyW') || input.down('ArrowUp')) b |= BTN.forward;
-    if (input.down('KeyS') || input.down('ArrowDown')) b |= BTN.back;
-    if (input.down('KeyA') || input.down('ArrowLeft')) b |= BTN.left;
-    if (input.down('KeyD') || input.down('ArrowRight')) b |= BTN.right;
-    if (input.down('Space')) b |= BTN.jump;
-    if (input.down('ShiftLeft') || input.down('ShiftRight')) b |= BTN.sprint;
-    if (input.down('KeyC') || input.down('ControlLeft')) b |= BTN.crouch;
-    if (input.down('Mouse0')) b |= BTN.fire;
-    if (input.down('Mouse2')) b |= BTN.ads;
-    if (input.down('KeyR')) b |= BTN.reload;
-    if (input.down('KeyF') || input.down('KeyE')) b |= BTN.interact;
-    if (input.down('KeyX') || input.down('Digit4')) b |= BTN.plate;
-    if (input.down('KeyH') || input.down('Digit5')) b |= BTN.medkit;
+    let b = buttonsFromInput(input);
     if (air) b &= air === 'plane' ? BTN.jump : AIR_BUTTONS;
     if (!alive && !downed) b = 0;
     if (air && input.pressed('Space')) this.lastJumpPress = performance.now();
 
     const partial: Omit<PlayerInput, 'seq'> = { dt, buttons: b, yaw: this.yaw, pitch: this.pitch, slot: this.slot, viewTick: this.viewTick };
-    const msg = this.predictor.createInput(partial, this.moveOptions(snap));
+    const msg = this.predictor.createInput(partial, this.moveOptions(snap, b));
+    if (this.slot !== this.sentSlot) { this.sentSlot = this.slot; this.slotRequestSeq = msg.seq; }
     net.send({ t: 'input', inputs: [msg] });
 
     // ADS blend and local fire feedback (none airborne, none while frozen in / done with a Gulag round).
@@ -355,13 +406,18 @@ export class NetGameSession implements GameSessionApi {
     const wantAds = canShoot && !!active && (b & BTN.ads) !== 0 && self.reload === null && !this.predictor.state.sprinting;
     this.adsT = clamp(this.adsT + (wantAds ? 1 : -1) * ADS_SPEED * dt, 0, 1);
     this.bloom = Math.max(0, this.bloom - BLOOM_DECAY * dt);
-    this.fireCooldown = Math.max(0, this.fireCooldown - dt);
+    // Same carry-over as the server's tickArsenal: while cycling, the overshoot below 0 counts toward the
+    // next shot, so the local muzzle flash / recoil keeps the server's rpm at any frame rate.
+    const wasCooling = this.fireCooldown > 0;
+    this.fireCooldown = wasCooling ? this.fireCooldown - dt : 0;
     this.lastShot += dt;
     const firing = (b & BTN.fire) !== 0;
-    if (canShoot && active && firing && self.reload === null && self.vitals.channel === null && this.fireCooldown <= 0 && active.ammoInMag > 0) {
+    // Mirrors the server: firing cancels a plate/medkit/revive channel, and nothing fires mid-vault.
+    if (canShoot && active && firing && self.reload === null && !this.predictor.state.vault && this.fireCooldown <= 0 && active.ammoInMag > 0) {
       const def = WEAPONS[active.weapon];
       if (def.mode === 'auto' || !this.triggerHeld) this.localFire(active.weapon, active.rarity);
     }
+    this.fireCooldown = Math.max(0, this.fireCooldown);
     this.triggerHeld = firing;
     if (this.recoilDebt > 0 && this.lastShot > 0.08) {
       const step = Math.min(this.recoilDebt, Math.max(3, this.recoilDebt * 8) * dt);
@@ -395,7 +451,7 @@ export class NetGameSession implements GameSessionApi {
   /** Immediate, cosmetic feedback; the server decides hits. */
   private localFire(weapon: WeaponId, rarity: Parameters<typeof recoilFor>[1]): void {
     const def = WEAPONS[weapon];
-    this.fireCooldown = fireIntervalSeconds(def);
+    this.fireCooldown += fireIntervalSeconds(def);
     this.lastShot = 0;
     this.bloom = Math.min(BLOOM_MAX, this.bloom + def.bloomPerShot);
     const kick = recoilFor(def, rarity) * (1 - 0.25 * this.adsT);
@@ -427,7 +483,12 @@ export class NetGameSession implements GameSessionApi {
     const sample = this.buffer.sample(net.serverNow() - INTERP_DELAY_MS);
     this.viewTick = sample.viewTick;
     this.remoteView = sample.entities.filter(e => e.id !== this.selfId);
-    this.remotes.update(this.remoteView, dt, camera);
+    const snap = this.latest;
+    const spectating = snap?.self.spectating ?? null;
+    const watched = spectating ? this.remoteView.find(e => e.id === spectating) : undefined;
+    // The spectate camera sits in the watched teammate's head: don't draw their body around it.
+    this.remotes.update(watched ? this.remoteView.filter(e => e !== watched) : this.remoteView, dt, camera);
+    this.reviveT = snap?.self.vitals.life === 'downed' && snap.self.vitals.revivedBy ? this.reviveT + dt : 0;
 
     // The plane flies for everyone on the island while the server reports a route time.
     const route = this.opts.start.plane;
@@ -435,9 +496,6 @@ export class NetGameSession implements GameSessionApi {
     this.planePos = t !== null && route && this.zone === 'island' ? planeAt(route, t) : null;
     this.plane.update(this.planePos, dt);
 
-    const snap = this.latest;
-    const spectating = snap?.self.spectating ?? null;
-    const watched = spectating ? this.remoteView.find(e => e.id === spectating) : undefined;
     const st = this.predictor.state;
     const air = this.air;
     camera.rotation.order = 'YXZ';
@@ -575,11 +633,13 @@ export class NetGameSession implements GameSessionApi {
       x: px, z: pz,
       yaw: watched ? watched.yaw : this.yaw,
       storm: inGulag ? undefined : { ...storm, inStorm: inStorm(storm, px, pz) && !air },
-      downed: v.life === 'downed' ? { bleed: v.downedHp / 100, revive: null } : null,
+      downed: v.life === 'downed'
+        ? { bleed: v.downedHp / 100, revive: v.revivedBy ? Math.min(1, this.reviveT / REVIVE_SECONDS) : null }
+        : null,
       spectating: watched ? watched.name : null,
       killFeed: [...this.killFeed],
       squad: this.opts.start.config.mode === 'duos' ? squad : [],
-      teammates: inGulag ? [] : mates.map(m => ({ x: m.x, z: m.z, name: m.name })),
+      teammates: inGulag ? [] : mates.filter(m => m.life !== 'dead').map(m => ({ x: m.x, z: m.z, name: m.name })),
       teamsAlive: snap.teamsAlive,
       air,
       zone: this.zone,
@@ -598,7 +658,25 @@ export class NetGameSession implements GameSessionApi {
 
   applySettings(s: Settings): void { this.settings = s; }
 
-  /** Remove everything this session added to the scene and stop listening to the server. */
+  /**
+   * Out of the match with nobody left to spectate (Solo, or the whole squad is gone), as a provisional
+   * result: the server only sends matchEnd when the match finishes, which can be many minutes later.
+   * Placement = teams still alive + 1. Null while alive, downed, spectating a teammate, or still in the
+   * Gulag (queued, fighting, or on the result banner: a win redeploys you).
+   */
+  eliminatedResult(): MatchResult | null {
+    const snap = this.latest;
+    if (!snap || snap.self.vitals.life !== 'dead' || snap.self.spectating) return null;
+    if (snap.self.gulag) return null;
+    // Just eliminated with the Gulag still open: the server queues us within a tick, so wait for it.
+    if (this.opts.start.config.gulag && snap.gulagOpen && !this.gulagUsed && this.zone === 'island') return null;
+    return {
+      placement: snap.teamsAlive + 1, kills: snap.self.kills, winners: [], winnerNames: [],
+      damageDealt: snap.self.damageDealt ?? 0, survivalSeconds: snap.tick / this.opts.start.tickRate,
+    };
+  }
+
+  /** Remove everything this session added to the scene and stop listening to the server. Idempotent. */
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -620,5 +698,6 @@ export class NetGameSession implements GameSessionApi {
     camera.updateProjectionMatrix();
     this.buffer.clear();
     this.latest = null;
+    this.remoteView = [];
   }
 }

@@ -10,6 +10,7 @@ import { createMoveState, eyePosition } from '../shared/src/movement';
 import { raycastWorld } from '../shared/src/combat';
 import { createRng } from '../shared/src/rng';
 import type { Island } from '../shared/src/island';
+import { PropColliders } from '../shared/src/colliders';
 
 const SEED = 7;
 
@@ -92,7 +93,7 @@ const clear = (island: Island, x: number, z: number) =>
   !island.buildings.some(b => Math.abs(x - b.x) < b.w / 2 + 3 && Math.abs(z - b.z) < b.d / 2 + 3);
 
 /** An open patch of land: shooter at (x, z), targets 8 m north at (x, z-8) and (x+2.5, z-8), all in sight. */
-function openSpot(island: Island): { x: number; z: number } {
+function openSpot(island: Island, props: PropColliders | null = null): { x: number; z: number } {
   for (let x = -300; x <= 300; x += 10) for (let z = -300; z <= 300; z += 10) {
     const pts = [[x, z], [x, z - 8], [x + 2.5, z - 8], [x + 1.5, z - 8]];
     if (!pts.every(([px, pz]) => clear(island, px, pz))) continue;
@@ -101,7 +102,7 @@ function openSpot(island: Island): { x: number; z: number } {
     const ok = [[x, z - 8], [x + 2.5, z - 8]].every(([px, pz]) => {
       const ty = island.surfaceAt(px, pz) + 1.0;
       const d = Math.hypot(px - x, ty - eye.y, pz - z);
-      return raycastWorld(island, eye, { x: (px - x) / d, y: (ty - eye.y) / d, z: (pz - z) / d }, d) === null;
+      return raycastWorld(island, eye, { x: (px - x) / d, y: (ty - eye.y) / d, z: (pz - z) / d }, d, props) === null;
     });
     if (ok) return { x, z };
   }
@@ -168,7 +169,7 @@ describe('Match', () => {
 
   it('a shot at a visible enemy deals damage and reports hit / damaged events', () => {
     const m = makeMatch({ players: [human('a', 0), human('b', 1)] });
-    const s = openSpot(m.match.island);
+    const s = openSpot(m.match.island, m.match.props);
     teleport(m.match, 'a', s.x, s.z);
     teleport(m.match, 'b', s.x, s.z - 8);
     m.step(); m.step();
@@ -179,9 +180,33 @@ describe('Match', () => {
     expect(m.snaps.get('b')!.at(-1)!.entities.find(e => e.id === 'a')!.hp).toBeNull();
   });
 
+  it('a tree trunk between shooter and target blocks the shot', () => {
+    const m = makeMatch({ players: [human('a', 0), human('b', 1)] });
+    const island = m.match.island;
+    // A tree on open, level ground: shooter 4 m south of the trunk, target 4 m north, the trunk dead centre.
+    const spot = island.treeSpots(3000).find(t =>
+      [[t.x, t.z + 4], [t.x, t.z - 4]].every(([x, z]) => clear(island, x, z) && Math.abs(island.heightAt(x, z) - t.y) < 0.3)
+      && m.match.props.query(t.x, t.z, 6).length === 1);
+    expect(spot).toBeDefined();
+    const t = spot!;
+    teleport(m.match, 'a', t.x, t.z + 4);
+    teleport(m.match, 'b', t.x, t.z - 4);
+    m.step(); m.step();
+    const eye = eyePosition(m.match.inspect('a')!.move);
+    const b = m.match.inspect('b')!.move;
+    const dy = b.y + 1 - eye.y, dz = b.z - eye.z, d = Math.hypot(dy, dz);
+    const dir = { x: 0, y: dy / d, z: dz / d };
+    // Only the trunk is in the way.
+    expect(raycastWorld(island, eye, dir, d)).toBeNull();
+    expect(raycastWorld(island, eye, dir, d, m.match.props)).toBeCloseTo(4 - 0.3, 0);
+    shoot(m, inputs(), 'a', b);
+    expect(m.match.inspect('b')!.vitals.hp).toBe(100);
+    expect(m.events('a').some(e => e.type === 'hit')).toBe(false);
+  });
+
   it('rewinds hitboxes to the view tick (lag compensation)', () => {
     const m = makeMatch({ players: [human('a', 0), human('b', 1)] });
-    const s = openSpot(m.match.island);
+    const s = openSpot(m.match.island, m.match.props);
     teleport(m.match, 'a', s.x, s.z);
     teleport(m.match, 'b', s.x, s.z - 8);
     for (let i = 0; i < 5; i++) m.step();
@@ -204,7 +229,7 @@ describe('Match', () => {
 
   it('has no friendly fire', () => {
     const m = makeMatch({ players: [human('a', 0), human('b', 0), human('c', 1), human('d', 1)], config: { mode: 'duos' } });
-    const s = openSpot(m.match.island);
+    const s = openSpot(m.match.island, m.match.props);
     teleport(m.match, 'a', s.x, s.z);
     teleport(m.match, 'b', s.x, s.z - 8);
     m.step();
@@ -228,7 +253,7 @@ describe('Match', () => {
 
   it('Duos: down, revive, then bleed out', () => {
     const m = makeMatch({ players: [human('a', 0), human('b', 0), human('c', 1), human('d', 1)], config: { mode: 'duos' } });
-    const s = openSpot(m.match.island);
+    const s = openSpot(m.match.island, m.match.props);
     const next = inputs();
     teleport(m.match, 'a', s.x, s.z);
     teleport(m.match, 'c', s.x, s.z - 8);
@@ -264,7 +289,7 @@ describe('Match', () => {
 
   it('Duos: when the last standing teammate dies, downed teammates are eliminated too', () => {
     const m = makeMatch({ players: [human('a', 0), human('b', 0), human('c', 1), human('d', 1)], config: { mode: 'duos' } });
-    const s = openSpot(m.match.island);
+    const s = openSpot(m.match.island, m.match.props);
     const next = inputs();
     teleport(m.match, 'a', s.x, s.z);
     teleport(m.match, 'c', s.x, s.z - 8);
@@ -287,7 +312,7 @@ describe('Match', () => {
 
   it('ends with correct placements, kills and winners', () => {
     const m = makeMatch({ players: [human('a', 0), human('b', 1), human('c', 2), { id: 'bot', name: 'Bot', team: 3, bot: true }] });
-    const s = openSpot(m.match.island);
+    const s = openSpot(m.match.island, m.match.props);
     const next = inputs();
     teleport(m.match, 'a', s.x, s.z);
     const half = m.match.island.half;
@@ -344,7 +369,7 @@ describe('Match', () => {
 
   it('a disconnected human stands still, can be shot, and is eliminated after 60 s', () => {
     const m = makeMatch({ players: [human('a', 0), human('b', 1)] });
-    const s = openSpot(m.match.island);
+    const s = openSpot(m.match.island, m.match.props);
     teleport(m.match, 'a', s.x, s.z);
     teleport(m.match, 'b', s.x, s.z - 8);
     m.step();

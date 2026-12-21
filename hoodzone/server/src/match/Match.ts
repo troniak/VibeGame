@@ -23,10 +23,12 @@ import {
   type Snapshot, type StormPlan, type StormView, type Vec3, type Vitals, type Zone,
 } from '../../../shared/src/protocol';
 import { createMoveState, eyePosition, stepMove } from '../../../shared/src/movement';
+import { buildPropColliders, type PropColliders } from '../../../shared/src/colliders';
+import { HEALTH } from '../../../shared/src/rules';
 import {
   HitboxHistory, clampViewTick, currentSpread, raycastHitboxes, raycastWorld, shotDirections,
 } from '../../../shared/src/combat';
-import { createArsenal, deathDrops, pickUp, reloadProgress, tickArsenal } from '../../../shared/src/arsenal';
+import { BLOOM_MAX, createArsenal, deathDrops, pickUp, reloadProgress, tickArsenal } from '../../../shared/src/arsenal';
 import { inStorm, planStorm, stormAt } from '../../../shared/src/storm';
 import {
   cancelChannel, createVitals, eliminate, hit, revive, startChannel, stormTick, tickChannel, tickDowned,
@@ -76,6 +78,11 @@ const GULAG_BOT_TEAM_BASE = -1000;
 const ARENA_STORM: StormView = {
   circle: 0, closing: false, x: 0, z: 0, radius: 1e4, nextX: 0, nextZ: 0, nextRadius: 1e4, phaseRemaining: 0, damagePerSecond: 0,
 };
+/**
+ * Simulated seconds a human may bank for network bursts. Each tick adds TICK_SECONDS; each applied input spends
+ * its dt (clipped to what is left), so a client can't run its movement, fire rate or channels faster than real time.
+ */
+const MAX_INPUT_BUDGET = 0.5;
 
 type Cause = 'weapon' | 'storm' | 'bleed' | 'fall' | 'disconnect';
 
@@ -132,6 +139,8 @@ export interface MatchPlayer {
   lastInputTick: number;
   /** Seconds of idle air steps applied while inputs were missing; taken off the next real inputs' dt. */
   airIdleDebt: number;
+  /** Seconds of simulation this human may still spend on inputs (see MAX_INPUT_BUDGET). */
+  budget: number;
   prevButtons: number;
   fired: boolean;
   disconnectedTick: number;
@@ -179,6 +188,8 @@ export class Match implements MatchApi {
   readonly id: string;
   readonly island: Island;
   readonly loot: LootState;
+  /** Trees, rocks and crates: block movement and shots exactly as client prediction / practice see them. */
+  readonly props: PropColliders;
   readonly config: LobbyConfig;
   readonly plane: PlaneRoute;
   private readonly seed: number;
@@ -226,6 +237,8 @@ export class Match implements MatchApi {
     const layout = generateLoot(this.island);
     this.initialLootCount = layout.floor.length;
     this.loot = new LootState(this.island, layout);
+    // Every tree WorldView can show (high quality), so a player never passes through a visible trunk.
+    this.props = buildPropColliders(this.island, layout.containers);
     this.stormPlan = planStorm(this.island, opts.seed, opts.config.stormSpeed);
     this.storm = stormAt(this.stormPlan, 0);
     this.plane = planPlaneRoute(this.island, opts.seed);
@@ -251,6 +264,11 @@ export class Match implements MatchApi {
     this.history.record(0, this.hitboxes());
   }
 
+  /** Static props (trees, rocks, crates) collide on Kestrel Isle only; the Gulag arena has none. */
+  private propsOf(p: MatchPlayer): PropColliders | null {
+    return p.space === ISLAND_SPACE ? this.props : null;
+  }
+
   private newPlayer(spec: MatchPlayerSpec, index: number, move: MoveState, brain: BotBrain | null): MatchPlayer {
     return {
       id: spec.id, name: spec.name, team: spec.team, bot: spec.bot, index,
@@ -263,7 +281,7 @@ export class Match implements MatchApi {
       brain,
       zone: 'island', space: ISLAND_SPACE, temp: false, gulagUsed: false, gulag: null,
       damageDealt: 0, eliminatedAt: null,
-      queue: [], lastQueued: -1, lastInputTick: 0, airIdleDebt: 0, prevButtons: 0, fired: false, disconnectedTick: 0,
+      queue: [], lastQueued: -1, budget: MAX_INPUT_BUDGET / 2, lastInputTick: 0, airIdleDebt: 0, prevButtons: 0, fired: false, disconnectedTick: 0,
       downedBy: null, downedWeapon: null, downedCause: null, out: false, events: [],
     };
   }
@@ -363,7 +381,9 @@ export class Match implements MatchApi {
         this.applyInput(p, inp, t - 1);
       } else if (!p.connected) {
         this.applyInput(p, this.idleInput(p, t), t - 1);
-      } else if (p.queue.length) {
+      } else {
+        p.budget = Math.min(MAX_INPUT_BUDGET, p.budget + TICK_SECONDS);
+        if (p.queue.length) {
         p.lastInputTick = t;
         const n = Math.min(MAX_INPUTS_PER_TICK, p.queue.length);
         let batch = 0;
@@ -382,14 +402,19 @@ export class Match implements MatchApi {
               inp = { ...inp, dt: inp.dt - owed };
             } else p.airIdleDebt = 0;
           }
+          // Input-time budget: a client can't simulate faster than real time.
+          inp.dt = Math.min(inp.dt, p.budget);
+          p.budget -= inp.dt;
           this.applyInput(p, inp, clampViewTick(t, inp.viewTick));
         }
         if (batch <= AIR_LIVE_BATCH) p.airIdleDebt = 0;
         p.queue.splice(0, n);
-      } else if (falling(p.move) && t - p.lastInputTick > AIR_IDLE_TICKS) {
-        // Inputs stopped arriving mid-air: keep falling (steering released).
-        this.applyInput(p, this.idleInput(p, t), t - 1);
-        p.airIdleDebt += TICK_SECONDS;
+        } else if (falling(p.move) && t - p.lastInputTick > AIR_IDLE_TICKS) {
+          // Inputs stopped arriving mid-air: keep falling (steering released). Repaid through airIdleDebt,
+          // so this does not spend the input budget.
+          this.applyInput(p, this.idleInput(p, t), t - 1);
+          p.airIdleDebt += TICK_SECONDS;
+        }
       }
     }
 
@@ -526,10 +551,16 @@ export class Match implements MatchApi {
         if (reason && pressed(BTN.plate)) this.toast(p, reason);
       }
       if (pressed(BTN.medkit) && v.channel?.kind !== 'medkit' && v.channel?.kind !== 'revive') {
-        if (v.channel) cancelChannel(v);
-        const reason = startChannel(v, 'medkit');
+        // Only a medkit that can actually start replaces a running plate channel.
+        const reason = v.medkits <= 0 ? 'No medkits' : v.hp >= HEALTH.maxHp ? 'Health is full' : null;
         if (reason) this.toast(p, reason);
+        else {
+          if (v.channel) cancelChannel(v);
+          startChannel(v, 'medkit');
+        }
       }
+      // Plates and medkits put the weapon down: starting one stops a reload (Phase 1 beginChannel).
+      if (v.channel && v.channel.kind !== 'revive') p.arsenal.reloading = 0;
       if (v.channel) {
         const ch2 = v.channel;
         const done = tickChannel(v, input.dt);
@@ -549,7 +580,7 @@ export class Match implements MatchApi {
     const opts: MoveOptions = downed
       ? { ads: false, speedScale: DOWNED_SPEED_SCALE, canSprint: false }
       : { ads: held(BTN.ads), speedScale: channelling ? CHANNEL_SPEED : 1, canSprint: !channelling };
-    const { fallDamage } = stepMove(this.islandOf(p), m, input, opts);
+    const { fallDamage } = stepMove(this.islandOf(p), m, input, opts, this.propsOf(p));
     if (fallDamage > 0 && v.life === 'alive' && p.space === ISLAND_SPACE) {
       const kind = stormTick(v, fallDamage, 1, this.canBeDowned(p));
       if (kind === 'down') this.onDowned(p, null, null, 'fall');
@@ -560,7 +591,22 @@ export class Match implements MatchApi {
     // --- Weapons ---
     const a = p.arsenal;
     const bloom = a.bloom;
-    const { fired } = tickArsenal(a, input.dt, input, v.life === 'alive');
+    const activeBefore = a.active;
+    const reloadingBefore = a.reloading > 0;
+    // No shooting mid-vault (Phase 1: fire is skipped while player.vaulting). The automatic reload of an
+    // empty magazine waits for a plate / medkit channel to finish (main's WeaponSystem rule).
+    const healing = v.channel !== null && v.channel.kind !== 'revive';
+    const { fired, shots } = tickArsenal(a, input.dt, input, v.life === 'alive' && !m.vault, healing);
+    if (v.channel) {
+      // Swapping weapons cancels any channel (Phase 1: inv.select clears the channel).
+      if (a.active !== activeBefore) this.cancelChannelOf(p);
+      else if (v.channel.kind !== 'revive' && a.reloading > 0) {
+        // A reload and a heal never run together: a deliberate reload (R, or a fresh trigger pull on an empty
+        // magazine) cancels the heal; anything else (a trigger held through the channel) waits.
+        if (!reloadingBefore && (pressed(BTN.reload) || pressed(BTN.fire))) this.cancelChannelOf(p);
+        else a.reloading = 0;
+      }
+    }
     if (fired) {
       const slot = a.slots[a.active];
       if (v.channel) this.cancelChannelOf(p);
@@ -569,8 +615,12 @@ export class Match implements MatchApi {
         const def = WEAPONS[slot.weapon];
         const moving = m.vx * m.vx + m.vz * m.vz > 25;
         const airborne = !m.grounded && !m.swimming;
-        const spread = currentSpread(def, opts.ads, bloom, moving, airborne);
-        this.fire(p, slot.weapon, slot.rarity, spread, rewindTick);
+        // Each shot of a multi-shot step uses the bloom it was fired with.
+        let shotBloom = bloom;
+        for (let i = 0; i < shots; i++) {
+          this.fire(p, slot.weapon, slot.rarity, currentSpread(def, opts.ads, shotBloom, moving, airborne), rewindTick);
+          shotBloom = Math.min(BLOOM_MAX, shotBloom + def.bloomPerShot);
+        }
       }
     }
   }
@@ -589,7 +639,7 @@ export class Match implements MatchApi {
     const head: boolean[] = [];
     for (let i = 0; i < dirs.length; i++) {
       const dir = dirs[i];
-      const wall = raycastWorld(world, eye, dir, def.maxRange);
+      const wall = raycastWorld(world, eye, dir, def.maxRange, this.propsOf(p));
       const range = wall ?? def.maxRange;
       const h = boxes.length ? raycastHitboxes(eye, dir, range, boxes, p.id) : null;
       if (i === 0) {
@@ -622,8 +672,9 @@ export class Match implements MatchApi {
       if (round) { if (round.a === shooter) round.dmgA += dealt; else if (round.b === shooter) round.dmgB += dealt; }
     }
     if (kind === 'body' && headshot) kind = 'head';
-    shooter.events.push({ type: 'hit', target: victim.id, kind, amount });
-    victim.events.push({ type: 'damaged', amount, fromX: shooter.move.x, fromZ: shooter.move.z });
+    // Only humans' event buffers are drained (per snapshot); bots would just accumulate these.
+    if (!shooter.bot) shooter.events.push({ type: 'hit', target: victim.id, kind, amount });
+    if (!victim.bot) victim.events.push({ type: 'damaged', amount, fromX: shooter.move.x, fromZ: shooter.move.z });
     if (victim.gulag?.round && victim.gulag.state === 'fighting') {
       if (kind === 'kill' || kind === 'down') this.endRound(victim.gulag.round, shooter, [victim]);
       return;
@@ -1112,7 +1163,7 @@ export class Match implements MatchApi {
           visible = true;
           if (dist > 0.5) {
             const dir = { x: tx / dist, y: ty / dist, z: tz / dist };
-            const w = raycastWorld(world, eye, dir, dist);
+            const w = raycastWorld(world, eye, dir, dist, this.propsOf(p));
             visible = w === null || w >= dist - 0.3;
           }
           if (slot >= 0) this.vis[slot] = visible ? 2 : 1;

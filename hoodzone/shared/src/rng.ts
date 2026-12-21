@@ -1,8 +1,16 @@
 /** Small deterministic helpers shared by the client and (later) the server. */
 
+/**
+ * Normalises any seed to an unsigned 32-bit integer: truncates fractions, wraps out-of-range
+ * values, and maps NaN/±Infinity to 0. Non-negative integer seeds below 2^32 are unchanged.
+ */
+function seedU32(seed: number): number {
+  return Number.isFinite(seed) ? Math.trunc(seed) >>> 0 : 0;
+}
+
 /** mulberry32: a fast seeded PRNG returning floats in [0, 1). */
 export function createRng(seed: number): () => number {
-  let a = seed >>> 0;
+  let a = seedU32(seed);
   return () => {
     a = (a + 0x6d2b79f5) >>> 0;
     let t = a;
@@ -14,7 +22,7 @@ export function createRng(seed: number): () => number {
 
 /** Hash two integers and a seed into a float in [0, 1). */
 export function hash2(x: number, y: number, seed: number): number {
-  let h = (Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263) + Math.imul(seed | 0, 2246822519)) >>> 0;
+  let h = (Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263) + Math.imul(seedU32(seed), 2246822519)) >>> 0;
   h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
   h = (h ^ (h >>> 16)) >>> 0;
   return h / 4294967296;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createIsland, DEFAULT_ISLAND, type Island, type Vec2 } from '../shared/src/island';
+import { bridgeDeckY, createIsland, DEFAULT_ISLAND, type Bridge, type Island, type Vec2 } from '../shared/src/island';
 import { gridLabel, POIS } from '../shared/src/map';
 
 const island = createIsland(DEFAULT_ISLAND);
@@ -99,15 +99,20 @@ describe('terrain', () => {
         const hit = segIntersect(road.a, road.b, island.river[i], island.river[i + 1]);
         if (!hit) continue;
         crossings++;
-        const br = island.bridges.find(b => Math.hypot(b.x - hit.x, b.z - hit.z) < 1);
+        const along = (b: Bridge) => (hit.x - b.x) * b.dirX + (hit.z - b.z) * b.dirZ;
+        const across = (b: Bridge) => -(hit.x - b.x) * b.dirZ + (hit.z - b.z) * b.dirX;
+        const br = island.bridges.find(b => Math.abs(along(b)) <= b.length / 2 && Math.abs(across(b)) < 1e-6);
         expect(br, `${road.from}-${road.to}`).toBeDefined();
-        expect(br!.y).toBeGreaterThan(0.5);
+        const deck = bridgeDeckY(br!, along(br!));
+        expect(deck).toBeGreaterThan(0.5);
         expect(br!.length).toBeGreaterThan(island.riverHalfWidth * 2);
-        expect(island.surfaceAt(hit.x, hit.z)).toBeCloseTo(br!.y, 6);
+        expect(island.surfaceAt(hit.x, hit.z)).toBeCloseTo(deck, 6);
       }
     }
     expect(crossings).toBeGreaterThan(0);
-    expect(island.bridges.length).toBe(crossings);
+    // A road through a river vertex hits both adjacent segments but gets one bridge.
+    expect(island.bridges.length).toBeLessThanOrEqual(crossings);
+    expect(island.bridges.length).toBeGreaterThan(0);
   });
 });
 
@@ -185,5 +190,43 @@ describe('gridLabel', () => {
     expect(gridLabel(-5000, 5000, 1000)).toBe('A8');
     expect(gridLabel(-749, -749, 1500)).toBe('A1');
     expect(gridLabel(749, 749, 1500)).toBe('H8');
+  });
+});
+
+describe('seed normalisation', () => {
+  const tiny = (seed: number) => createIsland({ seed, size: 200 });
+  it('fractional seeds and seeds 2^32 apart give the same island as the integer seed', () => {
+    const base = tiny(7);
+    for (const s of [7.9, 7 + 2 ** 32]) {
+      const other = tiny(s);
+      expect(other.config.seed).toBe(7);
+      expect(other.buildings).toEqual(base.buildings);
+      for (const p of samplePoints(base, 8)) expect(other.heightAt(p.x, p.z)).toBe(base.heightAt(p.x, p.z));
+    }
+  });
+  it('negative and non-finite seeds normalise to unsigned 32-bit integers', () => {
+    expect(tiny(-1).config.seed).toBe(2 ** 32 - 1);
+    expect(tiny(NaN).config.seed).toBe(0);
+    expect(tiny(Infinity).config.seed).toBe(0);
+    expect(tiny(NaN).buildings).toEqual(tiny(0).buildings);
+  });
+});
+
+describe('input guards', () => {
+  it('rejects non-positive or non-finite sizes', () => {
+    for (const size of [0, -100, NaN, Infinity]) expect(() => createIsland({ seed: 1, size })).toThrow(RangeError);
+  });
+  it('clamps tiny sizes to a usable grid', () => {
+    const isl = createIsland({ seed: 1, size: 5 });
+    expect(isl.size).toBeGreaterThanOrEqual(200);
+    expect(Number.isFinite(isl.heightAt(0, 0))).toBe(true);
+  });
+  it('heightAt and surfaceAt stay finite for non-finite input', () => {
+    for (const [x, z] of [[NaN, 0], [0, NaN], [Infinity, 0], [0, -Infinity]]) {
+      expect(Number.isFinite(island.heightAt(x, z))).toBe(true);
+      expect(Number.isFinite(island.surfaceAt(x, z))).toBe(true);
+      expect(Number.isFinite(island.surfaceAt(x, z, NaN))).toBe(true);
+    }
+    expect(Number.isFinite(island.surfaceAt(0, 0, NaN))).toBe(true);
   });
 });

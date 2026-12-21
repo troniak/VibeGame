@@ -8,6 +8,7 @@
  * helpers from movement.ts. Those imports are only ever read inside functions (never at module-evaluation
  * time), so the cycle is safe whichever module loads first.
  */
+import { dcos, dexp, dhypot, dsin } from './detmath';
 import type { Island } from './island';
 import {
   createMoveState, MAX_STEP_DT, PLAYER_RADIUS, pushCircleOutOfRect, STAND_EYE, STAND_HEIGHT, STEP_HEIGHT, SWIM_FEET,
@@ -70,13 +71,13 @@ const CHUTE_DIVE_EXTRA = 0.6;
 
 const HALF_PI = Math.PI / 2;
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
-const damp = (current: number, target: number, rate: number, dt: number) => target + (current - target) * Math.exp(-rate * dt);
+const damp = (current: number, target: number, rate: number, dt: number) => target + (current - target) * dexp(-rate * dt);
 
 // ---------- Plane route ----------
 
 /** Route times (seconds from A) of the first and last land under a straight A→B line. */
 function landSpan(island: Island, ax: number, az: number, bx: number, bz: number, speed: number) {
-  const len = Math.hypot(bx - ax, bz - az);
+  const len = dhypot(bx - ax, bz - az);
   const n = Math.max(2, Math.ceil(len / ROUTE_SAMPLE));
   let first = -1, last = -1, land = 0;
   for (let i = 0; i <= n; i++) {
@@ -95,9 +96,13 @@ function landSpan(island: Island, ax: number, az: number, bx: number, bz: number
   };
 }
 
-/** Yaw (PlayerInput convention) of the direction (dx, dz). */
-export function headingYaw(dx: number, dz: number): number {
-  return Math.atan2(dx, -dz);
+/**
+ * Yaw (PlayerInput convention: 0 = north / -z, clockwise toward +x) of the direction (cos ang, sin ang):
+ * sin(yaw) = cos(ang) and -cos(yaw) = sin(ang) give yaw = ang + π/2, wrapped to (-π, π].
+ */
+function yawOfAngle(ang: number): number {
+  const y = ang + Math.PI / 2;
+  return y > Math.PI ? y - 2 * Math.PI : y;
 }
 
 /** A random straight chord across the island (seeded) that crosses plenty of land. */
@@ -105,29 +110,29 @@ export function planPlaneRoute(island: Island, seed: number): PlaneRoute {
   const half = island.half;
   const rng = createRng((seed ^ 0x9e3779b1) >>> 0);
   const reach = half * ROUTE_REACH;
-  let best: { ax: number; az: number; bx: number; bz: number; land: ReturnType<typeof landSpan> } | null = null;
+  let best: { ax: number; az: number; bx: number; bz: number; ang: number; land: ReturnType<typeof landSpan> } | null = null;
   for (let k = 0; k < ROUTE_CANDIDATES; k++) {
     const ang = rng() * Math.PI * 2;
     const off = (rng() * 2 - 1) * ROUTE_MAX_OFFSET * half;
-    const dx = Math.cos(ang), dz = Math.sin(ang);
+    const dx = dcos(ang), dz = dsin(ang);
     // Chord centre, offset perpendicular to the direction so the endpoints stay `reach` from the centre line.
     const cx = -dz * off, cz = dx * off;
     const ax = cx - dx * reach, az = cz - dz * reach;
     const bx = cx + dx * reach, bz = cz + dz * reach;
     const land = landSpan(island, ax, az, bx, bz, PLANE_SPEED);
     if (land.first === null) continue;
-    if (!best || land.landMetres > best.land.landMetres) best = { ax, az, bx, bz, land };
-    if (land.landMetres >= ROUTE_MIN_LAND * half) { best = { ax, az, bx, bz, land }; break; }
+    if (!best || land.landMetres > best.land.landMetres) best = { ax, az, bx, bz, ang, land };
+    if (land.landMetres >= ROUTE_MIN_LAND * half) { best = { ax, az, bx, bz, ang, land }; break; }
   }
   const duration = (2 * reach) / PLANE_SPEED;
   if (!best) {
     // No land anywhere (degenerate island): fly west → east and open the doors over the middle.
     return {
       ax: -reach, az: 0, bx: reach, bz: 0, altitude: PLANE_ALTITUDE, speed: PLANE_SPEED, duration,
-      doorsOpen: duration * 0.25, ejectAt: duration * 0.75, yaw: headingYaw(1, 0),
+      doorsOpen: duration * 0.25, ejectAt: duration * 0.75, yaw: Math.PI / 2,
     };
   }
-  const { ax, az, bx, bz, land } = best;
+  const { ax, az, bx, bz, ang, land } = best;
   const doorsOpen = land.first!;
   const ejectAt = Math.max(doorsOpen + 1, land.last! - EJECT_MARGIN);
   return {
@@ -137,7 +142,7 @@ export function planPlaneRoute(island: Island, seed: number): PlaneRoute {
     duration,
     doorsOpen,
     ejectAt: Math.min(ejectAt, duration),
-    yaw: headingYaw(bx - ax, bz - az),
+    yaw: yawOfAngle(ang),
   };
 }
 
@@ -160,6 +165,7 @@ export function createPlaneMove(island: Island, route: PlaneRoute, t: number): M
   const s = createMoveState(island, p.x, p.z, p.yaw);
   s.y = p.y;
   s.peakY = p.y;
+  s.takeoffY = p.y;
   s.grounded = false;
   s.swimming = false;
   s.air = 'plane';
@@ -168,7 +174,7 @@ export function createPlaneMove(island: Island, route: PlaneRoute, t: number): M
 
 /** Plane → freefall just below the plane, inheriting a little of its forward speed. */
 export function eject(s: MoveState, route: PlaneRoute): void {
-  const fx = Math.sin(route.yaw), fz = -Math.cos(route.yaw);
+  const fx = dsin(route.yaw), fz = -dcos(route.yaw);
   s.air = 'freefall';
   s.y -= EJECT_DROP;
   s.vx = fx * route.speed * EJECT_CARRY;
@@ -181,6 +187,7 @@ export function eject(s: MoveState, route: PlaneRoute): void {
   s.vault = null;
   s.airTime = 0;
   s.peakY = s.y;
+  s.takeoffY = s.y;
 }
 
 /** A Gulag winner coming back under an open parachute REDEPLOY_HEIGHT above the ground at (x, z). */
@@ -188,6 +195,7 @@ export function createRedeployMove(island: Island, x: number, z: number, yaw: nu
   const s = createMoveState(island, x, z, yaw);
   s.y = landingHeight(island, x, z, Infinity) + REDEPLOY_HEIGHT;
   s.peakY = s.y;
+  s.takeoffY = s.y;
   s.vy = -CHUTE_FALL;
   s.grounded = false;
   s.swimming = false;
@@ -240,10 +248,10 @@ export function stepAir(island: Island, s: MoveState, input: PlayerInput): { lan
   if (held(BTN.back)) fwd -= 1;
   if (held(BTN.right)) side += 1;
   if (held(BTN.left)) side -= 1;
-  const sinY = Math.sin(s.yaw), cosY = Math.cos(s.yaw);
+  const sinY = dsin(s.yaw), cosY = dcos(s.yaw);
   let wx = sinY * fwd + cosY * side;
   let wz = -cosY * fwd + sinY * side;
-  const wl = Math.hypot(wx, wz);
+  const wl = dhypot(wx, wz);
   if (wl > 0) { wx /= wl; wz /= wl; }
 
   // 0 = level (or looking up), 1 = looking straight down.
@@ -297,7 +305,9 @@ export function stepAir(island: Island, s: MoveState, input: PlayerInput): { lan
     s.swimming = water;
     s.airTime = 0;
     s.peakY = ground;
+    s.takeoffY = ground;
     s.vault = null;
+    s.jumpBuffer = 0;
     result.landed = true;
     return result;
   }
@@ -307,5 +317,6 @@ export function stepAir(island: Island, s: MoveState, input: PlayerInput): { lan
   s.swimming = false;
   s.airTime += dt;
   s.peakY = ny;
+  s.takeoffY = ny;
   return result;
 }

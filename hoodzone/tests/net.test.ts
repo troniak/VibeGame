@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { GameServer } from '../server/src/net/GameServer';
+import { publicPlayerId } from '../server/src/lobby/identity';
 import { BTN_MASK, MAX_INPUT_BATCH, parseClientMessage } from '../server/src/net/validate';
 import type { BotBrain, MatchApi, MatchOptions, MatchOutput } from '../server/src/contracts';
 import {
@@ -167,7 +168,7 @@ describe('GameServer', () => {
     const c = await connect();
     c.send({ t: 'hello', v: PROTOCOL_VERSION, id, name });
     const w = await c.next('welcome');
-    expect(w.id).toBe(id);
+    expect(w.id).toBe(publicPlayerId(id));
     return { c, name: w.name };
   }
 
@@ -250,14 +251,14 @@ describe('GameServer', () => {
 
     a.c.send({ t: 'startLobby' });
     const [sa, sb] = await Promise.all([a.c.next('matchStart'), b.c.next('matchStart')]);
-    expect(sa.start.selfId).toBe(ID_A);
-    expect(sb.start.selfId).toBe(ID_B);
+    expect(sa.start.selfId).toBe(publicPlayerId(ID_A));
+    expect(sb.start.selfId).toBe(publicPlayerId(ID_B));
     expect(sa.start.matchId).toBe(sb.start.matchId);
     expect(matches).toHaveLength(1);
     const match = matches[0];
     const bots = match.opts.players.filter((p) => p.bot);
     expect(bots).toHaveLength(8);
-    expect(match.opts.players.filter((p) => !p.bot).map((p) => p.id).sort()).toEqual([ID_A, ID_B]);
+    expect(match.opts.players.filter((p) => !p.bot).map((p) => p.id).sort()).toEqual([publicPlayerId(ID_A), publicPlayerId(ID_B)].sort());
     expect(Number.isInteger(match.opts.seed)).toBe(true);
 
     // Snapshots flow at the tick rate.
@@ -274,13 +275,13 @@ describe('GameServer', () => {
     const input: PlayerInput = { seq: 7, dt: 1 / 60, buttons: 1, yaw: 0, pitch: 0, slot: 0, viewTick: 1 };
     a.c.send({ t: 'input', inputs: [input] });
     await expect.poll(() => match.inputs.length).toBe(1);
-    expect(match.inputs[0]).toEqual({ playerId: ID_A, inputs: [input] });
+    expect(match.inputs[0]).toEqual({ playerId: publicPlayerId(ID_A), inputs: [input] });
 
     match.endAt = match.tick + 2;
     const [ea, eb] = await Promise.all([a.c.next('matchEnd'), b.c.next('matchEnd')]);
     expect(ea.result.placement).toBe(1);
-    expect(eb.result.winners).toEqual([ID_B]);
-    // Play Again: a finished match (still lingering) doesn't block queueing again.
+    expect(eb.result.winners).toEqual([publicPlayerId(ID_B)]);
+    // Play Again: a finished match (still lingering) does not block queueing again.
     a.c.send({ t: 'quickPlay', mode: 'solo' });
     expect((await a.c.next('lobby')).lobby.kind).toBe('quickplay');
     // Dropped after the linger time.
@@ -300,9 +301,9 @@ describe('GameServer', () => {
     expect(match.opts.players).toHaveLength(2);
 
     b.c.send({ t: 'leaveMatch' });
-    await expect.poll(() => match.disconnected).toEqual([ID_B]);
+    await expect.poll(() => match.disconnected).toEqual([publicPlayerId(ID_B)]);
     a.c.ws.close();
-    await expect.poll(() => match.disconnected).toEqual([ID_B, ID_A]);
+    await expect.poll(() => match.disconnected).toEqual([publicPlayerId(ID_B), publicPlayerId(ID_A)]);
     await expect.poll(() => server.health().players).toBe(1);
   });
 

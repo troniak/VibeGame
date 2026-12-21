@@ -9,6 +9,8 @@ const MAX_MOUSE_EVENT_DELTA = 250;
 
 export class Input implements InputApi {
   private held = new Set<string>();
+  /** Keyboard keys physically down, independent of clear(); only a window blur forgets them. */
+  private readonly physical = new Set<string>();
   private justPressed = new Set<string>();
   private mouseX = 0;
   private mouseY = 0;
@@ -24,11 +26,14 @@ export class Input implements InputApi {
 
     on(window, 'keydown', (e: KeyboardEvent) => {
       if (this.isLocked && (SUPPRESS.has(e.code) || e.ctrlKey)) e.preventDefault();
-      if (e.repeat) return;
+      this.physical.add(e.code);
+      // A repeat of a key dropped by clear() (menu/map toggle) counts as held again, but is not
+      // a fresh press.
+      if (e.repeat) { this.held.add(e.code); return; }
       if (!this.held.has(e.code)) this.justPressed.add(e.code);
       this.held.add(e.code);
     });
-    on(window, 'keyup', (e: KeyboardEvent) => { this.held.delete(e.code); });
+    on(window, 'keyup', (e: KeyboardEvent) => { this.held.delete(e.code); this.physical.delete(e.code); });
 
     on(element, 'mousedown', (e: MouseEvent) => {
       // The click that requests pointer lock must not fire a weapon.
@@ -59,8 +64,10 @@ export class Input implements InputApi {
     on(document, 'pointerlockchange', () => {
       this.isLocked = document.pointerLockElement === this.element;
       if (!this.isLocked) this.clear();
+      // Keys still physically held when play resumes are held again (no fresh press).
+      else for (const code of this.physical) this.held.add(code);
     });
-    on(window, 'blur', () => this.clear());
+    on(window, 'blur', () => { this.physical.clear(); this.clear(); });
   }
 
   get locked(): boolean { return this.isLocked; }
@@ -96,11 +103,20 @@ export class Input implements InputApi {
     this.wheel = 0;
   }
 
-  requestLock(): void {
+  /**
+   * Ask for pointer lock. `onError` runs if the browser refuses through a rejected promise
+   * (modern browsers) or a synchronous throw; older browsers that return undefined report
+   * failure only through the document's `pointerlockerror` event.
+   */
+  requestLock(onError?: () => void): void {
     try {
       const result = this.element.requestPointerLock() as unknown;
-      if (result && typeof (result as Promise<void>).catch === 'function') (result as Promise<void>).catch(() => { /* user gesture missing or denied */ });
-    } catch { /* older browsers throw synchronously */ }
+      if (result && typeof (result as Promise<void>).catch === 'function') {
+        (result as Promise<void>).catch(() => onError?.());
+      }
+    } catch {
+      onError?.();
+    }
   }
 
   exitLock(): void {

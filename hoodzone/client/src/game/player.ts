@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import type { Island, Building } from '../../../shared/src/island';
 import type { InputApi, Settings } from '../types';
 import { clamp, damp, DEG, fallDamage, pushCircleOutOfRect, smoothstep01 } from './math';
+import type { PropColliders } from './colliders';
 
 const RADIUS = 0.35;
 const STEP = 0.6;              // matches island.surfaceAt's step allowance
@@ -21,6 +22,12 @@ const GRAVITY = 22;
 const JUMP_SPEED = 6.6;
 const VAULT_MAX = 1.6;
 const VAULT_TIME = 0.42;
+const VAULT_MIN = STEP * 0.5;  // smaller rises are just walked/stepped over
+const VAULT_REACH = RADIUS + 0.5; // how far ahead of the feet a ledge edge can be grabbed
+const JUMP_BUFFER = 0.25;      // seconds a Space press stays "live" for a mid-air vault
+/** Steepest downhill the controller stays glued to while walking (frame-rate independent). */
+const MAX_STICK_SLOPE = Math.tan(50 * DEG);
+const STICK_EPS = 0.02;
 const SWIM_FEET = -1;          // swimming feet height (eye sits ~0.65 m above the water)
 const BASE_SENS = 0.0022;      // radians per pixel at sensitivity 1
 
@@ -61,13 +68,31 @@ export class Player {
   /** Seconds since last on the ground (coyote time for jumps/vaults). */
   private airTime = 0;
   private peakY = 0;
+  /** Feet height when last on the ground: mid-air vaults reach at most VAULT_MAX above it. */
+  private takeoffY = 0;
+  /** Seconds since Space was last pressed. */
+  private sinceJump = Infinity;
   private vault: VaultState | null = null;
   private settings: Settings;
   private readonly walls: Building[];
+  /** Static world props (trees, rocks, crates, caches); null = buildings and terrain only. */
+  private props: PropColliders | null;
 
-  constructor(private readonly island: Island, settings: Settings) {
+  constructor(private readonly island: Island, settings: Settings, colliders: PropColliders | null = null) {
     this.settings = settings;
     this.walls = island.buildings;
+    this.props = colliders;
+  }
+
+  /** Collide with (and stand on) world props. Pass null to disable. */
+  setColliders(c: PropColliders | null): void { this.props = c; }
+
+  /** Walkable height at (x, z): island surface (terrain, decks, roofs) or a standable prop top, both <= fromY + STEP. */
+  private surface(x: number, z: number, fromY: number): number {
+    const y = this.island.surfaceAt(x, z, fromY);
+    if (!this.props) return y;
+    const t = this.props.topAt(x, z, fromY + STEP);
+    return t > y ? t : y;
   }
 
   applySettings(s: Settings): void { this.settings = s; }
@@ -82,7 +107,9 @@ export class Player {
     this.vault = null;
     this.grounded = true;
     this.peakY = this.pos.y;
+    this.takeoffY = this.pos.y;
     this.airTime = 0;
+    this.sinceJump = Infinity;
   }
 
   get vaulting(): boolean { return this.vault !== null; }
@@ -130,7 +157,7 @@ export class Player {
     const wl = Math.hypot(wx, wz);
     if (wl > 0) { wx /= wl; wz /= wl; }
 
-    this.crouching = !this.swimming && (input.down('KeyC') || input.down('ControlLeft'));
+    this.crouching = !this.swimming && (input.down('KeyC'));  // not Ctrl: Ctrl+W closes the tab
     const wantSprint = input.down('ShiftLeft') || input.down('ShiftRight');
     this.sprinting = wantSprint && fwd > 0 && !opts.ads && opts.canSprint && !this.crouching;
 
@@ -157,14 +184,18 @@ export class Player {
 
     // --- Jump / vault ---
     const jump = input.pressed('Space');
+    this.sinceJump = jump ? 0 : this.sinceJump + dt;
     if (jump && (this.grounded || this.airTime < 0.12 || this.swimming)) {
       const dir = wl > 0 ? { x: wx, z: wz } : null;
-      if (!(dir && this.tryVault(dir.x, dir.z)) && !this.swimming) {
+      if (!(dir && this.tryVault(dir.x, dir.z, false)) && !this.swimming) {
         this.vel.y = JUMP_SPEED;
         this.grounded = false;
         this.airTime = 1;
       }
       if (this.vault) return result;
+    } else if (!this.grounded && !this.swimming && wl > 0 && (input.down('Space') || this.sinceJump < JUMP_BUFFER)) {
+      // Mid-air mantle: holding (or just having pressed) jump while pushing into a ledge.
+      if (this.tryVault(wx, wz, true)) return result;
     }
 
     // --- Integrate ---
@@ -183,6 +214,11 @@ export class Player {
         const p = pushCircleOutOfRect(nx, nz, RADIUS, b.x - b.w / 2, b.z - b.d / 2, b.x + b.w / 2, b.z + b.d / 2);
         if (p) { nx = p.x; nz = p.z; }
       }
+      // Props taller than a step: tree trunks, crates, rocks. Slides like the building walls.
+      if (this.props) {
+        const push = this.props.overlapCircle(nx, nz, RADIUS, this.pos.y + STEP, this.pos.y + height);
+        nx += push.x; nz += push.z;
+      }
     }
 
     // Island bounds.
@@ -192,7 +228,7 @@ export class Player {
 
     // Ground.
     const fromY = Math.max(this.pos.y, ny);
-    let ground = this.island.surfaceAt(nx, nz, fromY);
+    let ground = this.surface(nx, nz, fromY);
     this.swimming = ground < SWIM_FEET + 0.4;
     if (this.swimming) ground = Math.max(ground, SWIM_FEET);
 
@@ -205,8 +241,10 @@ export class Player {
       ny = ground;
       this.vel.y = 0;
       this.grounded = true;
-    } else if (this.grounded && ny - ground < 0.45 && this.vel.y <= 0) {
-      // Stick to the ground when walking downhill or off small ledges.
+    } else if (this.grounded && this.vel.y <= 0
+      && this.pos.y - ground <= Math.hypot(nx - this.pos.x, nz - this.pos.z) * MAX_STICK_SLOPE + STICK_EPS) {
+      // Stick to the ground when walking downhill: the allowed drop scales with the horizontal
+      // distance covered this step, so it is a slope limit and independent of the frame rate.
       ny = ground;
       this.vel.y = 0;
     } else {
@@ -215,7 +253,7 @@ export class Player {
     }
     if (this.swimming) { this.grounded = true; this.peakY = ny; }
 
-    if (this.grounded) { this.airTime = 0; this.peakY = ny; }
+    if (this.grounded) { this.airTime = 0; this.peakY = ny; this.takeoffY = ny; }
     else { this.airTime += dt; this.peakY = Math.max(this.peakY, ny); }
 
     const moved = Math.hypot(nx - this.pos.x, nz - this.pos.z);
@@ -224,30 +262,71 @@ export class Player {
     return result;
   }
 
-  /** Space while moving into a building whose roof is ≤ 1.6 m above the feet climbs onto it. */
-  private tryVault(dx: number, dz: number): boolean {
-    const probeX = this.pos.x + dx * (RADIUS + 0.45);
-    const probeZ = this.pos.z + dz * (RADIUS + 0.45);
-    let best: Building | null = null;
-    for (const b of this.walls) {
-      const top = b.y + b.h;
-      const rise = top - this.pos.y;
-      if (rise <= STEP * 0.5 || rise > VAULT_MAX) continue;
-      if (Math.abs(probeX - b.x) <= b.w / 2 + RADIUS && Math.abs(probeZ - b.z) <= b.d / 2 + RADIUS) {
-        if (!best || top > best.y + best.h) best = b;
+  /**
+   * Space while moving into a ledge climbs onto it. Probes ahead for any walkable surface (terrain,
+   * bridge deck, roof) via island.surfaceAt whose top is VAULT_MIN..VAULT_MAX above the feet; in
+   * the air the ledge may be at most VAULT_MAX above the take-off height, so a jump helps timing,
+   * not reach. The landing spot needs a roughly level top and standing headroom.
+   */
+  private tryVault(dx: number, dz: number, airborne: boolean): boolean {
+    const feet = this.pos.y;
+    const maxTop = (airborne ? Math.min(feet, this.takeoffY) : feet) + VAULT_MAX;
+    const minTop = feet + (airborne ? 0.05 : VAULT_MIN);
+    const height = this.crouching ? CROUCH_HEIGHT : STAND_HEIGHT;
+    // Highest walkable surface at (x, z) that is no higher than maxTop (terrain always counts).
+    const surf = (x: number, z: number) => this.surface(x, z, maxTop - STEP);
+    const props = this.props;
+    // A building wall (or prop: tree trunk, big rock) too tall to vault, overlapping the body between
+    // the feet and maxTop + height.
+    const blocked = (x: number, z: number) => this.walls.some(b =>
+      b.y + b.h > maxTop + 0.01 && b.y < maxTop + height
+      && Math.abs(x - b.x) < b.w / 2 + RADIUS * 0.5 && Math.abs(z - b.z) < b.d / 2 + RADIUS * 0.5)
+      || (props !== null && props.blocksCircle(x, z, RADIUS * 0.5, maxTop + 0.01, maxTop + height));
+
+    // 1. Find the ledge edge.
+    let edgeD = -1, top = 0;
+    for (let d = 0.1; d <= VAULT_REACH + 1e-6; d += 0.05) {
+      const x = this.pos.x + dx * d, z = this.pos.z + dz * d;
+      if (blocked(x, z)) return false;
+      const y = surf(x, z);
+      if (y > maxTop) return false;  // terrain rising past reach
+      if (y >= minTop) { edgeD = d; top = y; break; }
+    }
+    if (edgeD < 0) return false;
+    // A small prop (crate, cache, rock) is the ledge: its top may be shorter than the usual landing distance,
+    // so the vault lands on the far end of the top instead of failing as a "thin wall".
+    const propLedge = props !== null && props.topAt(this.pos.x + dx * edgeD, this.pos.z + dz * edgeD, maxTop) >= top - 1e-6;
+
+    // 2. Landing spot a body-width past the edge; everything in between must be clear and level-ish.
+    let landD = Math.max(edgeD + RADIUS + 0.15, RADIUS + 0.9);
+    let landY = top;
+    let lastOnTop = -1;
+    for (let d = edgeD; d <= landD + 1e-6; d += 0.1) {
+      const x = this.pos.x + dx * d, z = this.pos.z + dz * d;
+      if (blocked(x, z)) return false;
+      const y = surf(x, z);
+      if (y > maxTop || y < top - STEP) {  // too high, or a thin wall / gap
+        if (!propLedge || y > maxTop || lastOnTop < edgeD + 0.1) return false;
+        landD = lastOnTop;
+        break;
       }
+      landY = y;
+      lastOnTop = d;
     }
-    if (!best) return false;
-    const top = best.y + best.h;
-    // Land a little past the edge, clamped inside the roof.
-    const tx = clamp(this.pos.x + dx * (RADIUS + 0.9), best.x - best.w / 2 + RADIUS, best.x + best.w / 2 - RADIUS);
-    const tz = clamp(this.pos.z + dz * (RADIUS + 0.9), best.z - best.d / 2 + RADIUS, best.z + best.d / 2 - RADIUS);
-    // Something even taller on the landing spot (a wall above the ledge) blocks the vault.
+    const tx = this.pos.x + dx * landD, tz = this.pos.z + dz * landD;
+    if (landY < minTop - 0.05) return false;
+
+    // 3. Headroom above the landing spot: nothing walkable between the step and the head.
+    const lim = this.island.half - 1;
+    if (Math.abs(tx) > lim || Math.abs(tz) > lim) return false;
+    if (this.surface(tx, tz, landY + height - STEP) > landY + STEP) return false;
+    if (props && props.blocksCircle(tx, tz, RADIUS, landY + STEP, landY + height)) return false;
     for (const b of this.walls) {
-      if (b === best) continue;
-      if (b.y + b.h > top + STEP && Math.abs(tx - b.x) < b.w / 2 + RADIUS && Math.abs(tz - b.z) < b.d / 2 + RADIUS) return false;
+      if (b.y < landY + height && b.y + b.h > landY + STEP
+        && Math.abs(tx - b.x) < b.w / 2 + RADIUS && Math.abs(tz - b.z) < b.d / 2 + RADIUS) return false;
     }
-    this.vault = { t: 0, from: this.pos.clone(), to: new THREE.Vector3(tx, top, tz) };
+
+    this.vault = { t: 0, from: this.pos.clone(), to: new THREE.Vector3(tx, landY, tz) };
     this.vel.set(0, 0, 0);
     return true;
   }
@@ -267,6 +346,9 @@ export class Player {
       this.vault = null;
       this.grounded = true;
       this.peakY = this.pos.y;
+      this.takeoffY = this.pos.y;
+      this.airTime = 0;
+      this.sinceJump = Infinity;
     }
   }
 }

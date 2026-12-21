@@ -10,8 +10,12 @@ export interface ResultsOptions {
   /** Teams (squads in Duos, players in Solo) that started the match, for "#3 of 12 teams". */
   teams?: number;
   mode?: Mode;
-  /** Names of the receiving player's own team, to say "You won" rather than list yourself. */
+  /** The receiving player's name, to mark "(you)" in the winners list (fallback when selfId is unknown). */
   selfName?: string;
+  /** The receiving player's id; matched against MatchResult.winners (names need not be unique). */
+  selfId?: string;
+  /** Eliminated while the match goes on: the placement is provisional and there are no winners yet. */
+  provisional?: boolean;
 }
 
 /** "#3 of 12 teams", "#3 of 12 players" (Solo), or "#3" when the count is unknown. */
@@ -52,6 +56,12 @@ export function quickPlayFallback(last: LastLobby | null, fallbackMode: Mode = '
   return { t: 'quickPlay', mode: last?.mode ?? fallbackMode };
 }
 
+/** Lead-in for the winners list: "Winning squad: " in Duos, "Winner: " otherwise. */
+export function winnersLabel(count: number, win: boolean, mode?: Mode): string {
+  if (mode === 'duos' || (mode === undefined && win && count > 1)) return 'Winning squad: ';
+  return count > 1 ? 'Winners: ' : 'Winner: ';
+}
+
 /** Headline for a placement. */
 export function resultTitle(placement: number): string {
   if (placement <= 1) return 'You own the block';
@@ -79,17 +89,19 @@ export class ResultsScreen {
   }
 
   show(result: MatchResult, opts: ResultsOptions): void {
-    const win = result.placement <= 1;
+    const aborted = result.aborted === true;
+    const win = !aborted && result.placement <= 1;
     this.el.classList.toggle('is-win', win);
     const c = this.card;
     c.replaceChildren();
-    c.append(el('span', 'hz-results-tag', win ? 'Winner · Kestrel Isle' : 'Match over · Kestrel Isle'));
+    c.append(el('span', 'hz-results-tag', win ? 'Winner · Kestrel Isle' : aborted ? 'Match ended · Kestrel Isle' : opts.provisional ? 'Eliminated · Kestrel Isle' : 'Match over · Kestrel Isle'));
 
     const place = el('div', 'hz-results-place', `#${Math.max(1, Math.round(result.placement))}`);
     const full = placementText(result.placement, opts.teams, opts.mode);
     const of = full.indexOf(' of ');
     if (of >= 0) place.append(el('small', '', full.slice(of + 1)));
-    c.append(place, el('h2', 'hz-results-title', resultTitle(result.placement)));
+    if (aborted) c.append(el('h2', 'hz-results-title', 'Match ended by a server error'));
+    else c.append(place, el('h2', 'hz-results-title', resultTitle(result.placement)));
 
     const stats = el('div', 'hz-results-stats');
     const stat = (v: string, label: string) => {
@@ -97,19 +109,24 @@ export class ResultsScreen {
       box.append(el('span', 'hz-stat-value', v), el('span', 'hz-stat-label', label));
       stats.append(box);
     };
-    stat(`#${Math.max(1, Math.round(result.placement))}`, 'Place');
+    if (!aborted) stat(`#${Math.max(1, Math.round(result.placement))}`, 'Place');
     stat(String(result.kills), result.kills === 1 ? 'Kill' : 'Kills');
     stat(formatDamage(result.damageDealt ?? 0), 'Damage');
     stat(formatSurvival(result.survivalSeconds ?? 0), 'Survived');
     c.append(stats);
 
-    const names = result.winnerNames.length ? result.winnerNames : [];
+    const names = result.winnerNames;
     const winners = el('div', 'hz-results-winners');
-    if (names.length) {
-      winners.append(win ? 'Winning squad: ' : `Winner${names.length > 1 ? 's' : ''}: `);
+    if (aborted) {
+      winners.append('The server hit a problem and stopped this match. Sorry about that.');
+    } else if (opts.provisional) {
+      winners.append('You are out, but the match goes on. Winners are announced when it ends.');
+    } else if (names.length) {
+      winners.append(winnersLabel(names.length, win, opts.mode));
       names.forEach((n, i) => {
         if (i) winners.append(', ');
-        winners.append(el('b', '', n === opts.selfName ? `${n} (you)` : n));
+        const you = opts.selfId !== undefined ? result.winners[i] === opts.selfId : n === opts.selfName;
+        winners.append(el('b', '', you ? `${n} (you)` : n));
       });
     } else {
       winners.append('No one survived the storm.');

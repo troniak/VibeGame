@@ -12,6 +12,7 @@ import type { Island } from './island';
 import type { StormPlan, StormView } from './protocol';
 import { createRng } from './rng';
 import { STORM_CIRCLES, STORM_SPEED_SCALE, stormStateAt, type StormSpeed } from './rules';
+import { dcos, dhypot, dsin } from './detmath';
 
 /** Radius of the circle the storm starts from, as a multiple of the island half-size. */
 export const STORM_START_RADIUS_FACTOR = Math.SQRT2;
@@ -28,7 +29,7 @@ function landScore(island: Island, x: number, z: number, r: number): number {
   for (const k of rings) {
     for (let a = 0; a < 8; a++) {
       const ang = (a / 8) * Math.PI * 2;
-      if (island.isLand(x + Math.cos(ang) * r * k, z + Math.sin(ang) * r * k)) land++;
+      if (island.isLand(x + dcos(ang) * r * k, z + dsin(ang) * r * k)) land++;
     }
   }
   return land / (rings.length * 8);
@@ -48,13 +49,13 @@ export function planStorm(island: Island, seed: number, speed: StormSpeed): Stor
     for (let k = 0; k < CANDIDATES; k++) {
       const ang = rng() * Math.PI * 2;
       const d = Math.sqrt(rng()) * maxOff;
-      let x = px + Math.cos(ang) * d, z = pz + Math.sin(ang) * d;
+      let x = px + dcos(ang) * d, z = pz + dsin(ang) * d;
       // The first circle also stays within the island square so play doesn't drift out to sea.
       if (i === 0) {
         const lim = Math.max(0, half - r);
         x = Math.max(-lim, Math.min(lim, x));
         z = Math.max(-lim, Math.min(lim, z));
-        if (Math.hypot(x - px, z - pz) > maxOff) continue;
+        if (dhypot(x - px, z - pz) > maxOff) continue;
       }
       const score = landScore(island, x, z, r);
       if (score > bestScore) { bestScore = score; best = { x, z }; }
@@ -66,7 +67,7 @@ export function planStorm(island: Island, seed: number, speed: StormSpeed): Stor
         const d = (ring / 12) * maxOff;
         for (let a = 0; a < 24; a++) {
           const ang = (a / 24) * Math.PI * 2;
-          const x = px + Math.cos(ang) * d, z = pz + Math.sin(ang) * d;
+          const x = px + dcos(ang) * d, z = pz + dsin(ang) * d;
           if (island.isLand(x, z)) { best = { x, z }; break scan; }
         }
       }
@@ -92,6 +93,10 @@ export function stormAt(plan: StormPlan, seconds: number): StormView {
     acc += c.shrink * s;
     if (t < acc) { phaseRemaining = acc - t; finished = false; break; }
   }
+  // stormStateAt walks the table by subtraction and the loop above by addition, so right at the very end
+  // their float rounding can disagree; if stormStateAt already reports the finished storm, trust it.
+  const st = stormStateAt(t, plan.speed);
+  if (!finished && st.circle === n - 1 && !st.closing && st.radiusFraction === 0) finished = true;
   if (finished) {
     return {
       circle: n - 1, closing: false, x: last.x, z: last.z, radius: 0,
@@ -100,7 +105,6 @@ export function stormAt(plan: StormPlan, seconds: number): StormView {
     };
   }
 
-  const st = stormStateAt(t, plan.speed);
   const i = st.circle;
   const startFrac = i === 0 ? 1 : STORM_CIRCLES[i - 1].radiusFraction;
   const endFrac = STORM_CIRCLES[i].radiusFraction;
@@ -124,5 +128,5 @@ export function stormAt(plan: StormPlan, seconds: number): StormView {
 
 /** True when (x, z) is outside the safe zone. On the boundary counts as safe. */
 export function inStorm(view: StormView, x: number, z: number): boolean {
-  return Math.hypot(x - view.x, z - view.z) > view.radius;
+  return dhypot(x - view.x, z - view.z) > view.radius;
 }

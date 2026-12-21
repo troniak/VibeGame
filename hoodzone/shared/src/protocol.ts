@@ -134,6 +134,10 @@ export interface MoveState {
   eyeHeight: number;
   airTime: number;
   peakY: number;
+  /** Feet height when last on the ground: a mid-air mantle reaches at most VAULT_MAX above it. */
+  takeoffY: number;
+  /** Seconds a released jump still counts for a mid-air mantle (JUMP_BUFFER after release, else 0). */
+  jumpBuffer: number;
   vault: { t: number; fromX: number; fromY: number; fromZ: number; toX: number; toY: number; toZ: number } | null;
   /**
    * Phase 3. null = on foot (all Phase 2 rules). 'plane' = riding the plane: the match sets x/y/z from
@@ -152,7 +156,7 @@ export interface MoveOptions {
 /*
  * movement.ts exports:
  *   createMoveState(island: Island, x: number, z: number, yaw?: number): MoveState   // air: null
- *   stepMove(island: Island, s: MoveState, input: PlayerInput, opts: MoveOptions): { fallDamage: number }
+ *   stepMove(island: Island, s: MoveState, input: PlayerInput, opts: MoveOptions, props?: PropColliders | null): { fallDamage: number }
  *       mutates s; deterministic for the same inputs; uses input.dt, input.yaw/pitch, buttons.
  *       Phase 3: air === 'plane' → no-op; 'freefall' | 'parachute' → stepAir(island, s, input), fallDamage 0.
  *   eyePosition(s: MoveState): Vec3
@@ -193,11 +197,16 @@ export interface Arsenal {
   bloom: number;
   /** For semi/pump/bolt weapons: fire needs a fresh press. */
   triggerHeld: boolean;
+  /**
+   * Last slot the client asked for. A slot request is acted on only when it changes, so a
+   * server-side switch (pickup into an empty slot) is not undone by inputs still in flight.
+   */
+  requestedSlot?: 0 | 1;
 }
 /*
  * arsenal.ts exports:
  *   createArsenal(): Arsenal   // starting loadout: Worn Pocket P9 + 45 light (same as Phase 1 Inventory.reset)
- *   tickArsenal(a: Arsenal, dt: number, input: PlayerInput, canFire: boolean): { fired: boolean; reloaded: boolean }
+ *   tickArsenal(a: Arsenal, dt: number, input: PlayerInput, canFire: boolean, channelling?: boolean): { fired: boolean; shots: number; reloaded: boolean }
  *       handles slot switch (input.slot), reload (BTN.reload or empty mag + fire), fire rate, fire modes, bloom decay
  *   pickUp(a: Arsenal, v: Vitals, item: LootItem): { taken: boolean; dropped: LootItem | null; leftover: LootItem | null; message: string }
  *       weapons go to an empty slot or replace the active one (dropped = the replaced weapon with its ammo kept in reserve);
@@ -459,6 +468,11 @@ export interface MatchResult {
   damageDealt: number;
   /** Phase 3: seconds from match start to this player's final elimination (or to the end of the match). */
   survivalSeconds: number;
+  /**
+   * Set when the server ended the match because of an internal error: there is no real result (placement is
+   * last, no winners). Optional, so older clients simply show the neutral result.
+   */
+  aborted?: boolean;
 }
 
 // ---------- Messages ----------

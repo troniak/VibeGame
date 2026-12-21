@@ -8,6 +8,30 @@ import { el } from './settings';
 const ACCENT = '#ff6a3d';
 const FONT = '"Barlow Condensed","Arial Narrow",system-ui,sans-serif';
 const MAX_ZOOM = 4;
+/** Pointer travel (CSS px) from mousedown beyond which a press is a drag, not a click/ping. */
+export const DRAG_THRESHOLD_PX = 4;
+/** Vertical space reserved for the title row, legend, footer and flex gaps at the preferred size. */
+const CHROME_PX = 170;
+/** Absolute minimum chrome (title 30 + legend 13 + foot 14 + 3×10 gaps + borders) that must always fit. */
+const MIN_CHROME_PX = 96;
+const SIDE_MARGIN_PX = 16;
+const MIN_SIZE = 160;
+
+/** True once the pointer has travelled far enough from mousedown to count as a drag (any zoom level). */
+export function isDragGesture(dx: number, dy: number, threshold = DRAG_THRESHOLD_PX): boolean {
+  return Math.hypot(dx, dy) > threshold;
+}
+
+/**
+ * CSS size of the square map canvas for a viewport, chosen so the whole overlay
+ * (title, canvas, legend, footer) fits in both width and height.
+ */
+export function computeMapSize(viewW: number, viewH: number): number {
+  const preferred = Math.min(viewW * 0.9, viewH - CHROME_PX);
+  const hardMax = Math.min(viewW - SIDE_MARGIN_PX, viewH - MIN_CHROME_PX);
+  const size = Math.min(Math.max(MIN_SIZE, preferred), hardMax);
+  return Math.max(1, Math.floor(size));
+}
 
 export class MapOverlay implements MapOverlayApi {
   private readonly el: HTMLElement;
@@ -27,7 +51,13 @@ export class MapOverlay implements MapOverlayApi {
   /** Legend entries for the storm and squad (shown only in online matches). */
   private readonly phase2Legend: HTMLElement[];
   private drag: { x: number; y: number; cx: number; cz: number; moved: boolean } | null = null;
+  /** Cached canvas client rect; refreshed on open, resize, zoom change and mousedown. */
+  private rect: DOMRect | null = null;
+  private attached = false;
+  private disposed = false;
   private readonly onResize = () => { if (this.open_) this.layout(); };
+  private readonly onMoveBound = (e: MouseEvent) => this.onMove(e);
+  private readonly onUpBound = (e: MouseEvent) => this.onUp(e);
 
   constructor(root: HTMLElement, island: Island, private readonly onPing: (x: number, z: number) => void) {
     this.island = island;
@@ -72,8 +102,6 @@ export class MapOverlay implements MapOverlayApi {
     root.append(this.el);
 
     this.canvas.addEventListener('mousedown', e => this.onDown(e));
-    window.addEventListener('mousemove', e => this.onMove(e));
-    window.addEventListener('mouseup', e => this.onUp(e));
     this.canvas.addEventListener('wheel', e => this.onWheel(e), { passive: false });
     this.canvas.addEventListener('contextmenu', e => e.preventDefault());
     this.el.addEventListener('mousedown', e => e.stopPropagation());
@@ -85,19 +113,46 @@ export class MapOverlay implements MapOverlayApi {
   }
 
   open(state: HudState): void {
+    if (this.disposed) return;
     this.state = state;
     this.open_ = true;
     this.el.hidden = false;
     this.zoom = 1;
     this.cx = 0;
     this.cz = 0;
+    this.attachWindowListeners();
     this.layout();
   }
 
   close(): void {
     this.open_ = false;
     this.drag = null;
+    this.rect = null;
     this.el.hidden = true;
+    this.detachWindowListeners();
+  }
+
+  /** Remove all window listeners and the overlay element. The instance is unusable afterwards. */
+  dispose(): void {
+    if (this.disposed) return;
+    this.close();
+    this.disposed = true;
+    window.removeEventListener('resize', this.onResize);
+    this.el.remove();
+  }
+
+  private attachWindowListeners(): void {
+    if (this.attached) return;
+    window.addEventListener('mousemove', this.onMoveBound);
+    window.addEventListener('mouseup', this.onUpBound);
+    this.attached = true;
+  }
+
+  private detachWindowListeners(): void {
+    if (!this.attached) return;
+    window.removeEventListener('mousemove', this.onMoveBound);
+    window.removeEventListener('mouseup', this.onUpBound);
+    this.attached = false;
   }
 
   update(state: HudState): void {
@@ -128,8 +183,12 @@ export class MapOverlay implements MapOverlayApi {
     this.cz = Math.max(-lim, Math.min(lim, this.cz));
   }
 
+  private canvasRect(): DOMRect {
+    return this.rect ?? (this.rect = this.canvas.getBoundingClientRect());
+  }
+
   private local(e: MouseEvent): [number, number] {
-    const r = this.canvas.getBoundingClientRect();
+    const r = this.canvasRect();
     return [((e.clientX - r.left) / r.width) * this.size, ((e.clientY - r.top) / r.height) * this.size];
   }
 
@@ -137,6 +196,7 @@ export class MapOverlay implements MapOverlayApi {
   private onDown(e: MouseEvent): void {
     if (e.button !== 0) return;
     e.preventDefault();
+    this.rect = null; // re-measure once per press in case surrounding layout shifted
     this.drag = { x: e.clientX, y: e.clientY, cx: this.cx, cz: this.cz, moved: false };
   }
 
@@ -150,9 +210,9 @@ export class MapOverlay implements MapOverlayApi {
     const d = this.drag;
     if (!d) return;
     const dx = e.clientX - d.x, dy = e.clientY - d.y;
-    if (!d.moved && Math.hypot(dx, dy) > 5 && this.zoom > 1) d.moved = true;
-    if (d.moved) {
-      const r = this.canvas.getBoundingClientRect();
+    if (!d.moved && isDragGesture(dx, dy)) d.moved = true;
+    if (d.moved && this.zoom > 1) {
+      const r = this.canvasRect();
       const k = this.pxPerMetre() * (r.width / this.size);
       this.cx = d.cx - dx / k;
       this.cz = d.cz - dy / k;
@@ -180,6 +240,7 @@ export class MapOverlay implements MapOverlayApi {
     const next = Math.max(1, Math.min(MAX_ZOOM, this.zoom * Math.exp(-e.deltaY * 0.0015)));
     if (next === this.zoom) return;
     this.zoom = next;
+    this.rect = null;
     // Build a sharper base image the first time the player zooms in (one-off cost, cached).
     if (next > 1.6 && this.src.width < 2048) this.src = renderIslandCanvas(this.island, 2048);
     // keep the point under the cursor fixed
@@ -192,8 +253,7 @@ export class MapOverlay implements MapOverlayApi {
 
   // ---------- drawing ----------
   private layout(): void {
-    const avail = Math.min(window.innerWidth * 0.9, window.innerHeight - 170);
-    this.size = Math.max(320, Math.floor(avail));
+    this.size = computeMapSize(window.innerWidth, window.innerHeight);
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     this.canvas.width = Math.round(this.size * dpr);
     this.canvas.height = Math.round(this.size * dpr);
@@ -201,6 +261,7 @@ export class MapOverlay implements MapOverlayApi {
     this.canvas.style.height = `${this.size}px`;
     this.ctx = this.canvas.getContext('2d')!;
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.rect = null; // canvas CSS size changed; measure lazily on next pointer event
     this.key = '';
     this.draw();
   }

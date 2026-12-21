@@ -488,7 +488,7 @@ export class Hud implements HudApi {
     const revFill = el('div', 'hz-downed-fill');
     const revLabel = el('span', 'hz-downed-label', 'Bleeding out');
     rev.append(revFill);
-    dn.append(revLabel, bleed, rev, el('div', 'hz-downed-hint', 'Hold F to crawl to cover; your teammate can revive you'));
+    dn.append(revLabel, bleed, rev, el('div', 'hz-downed-hint', 'Crawl to cover. A teammate can revive you (hold F / E)'));
     this.downedShown = shown(dn);
     this.downedShown.set(false);
     this.downedBleed = style(bleedFill, '--v');

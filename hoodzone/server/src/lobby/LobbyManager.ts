@@ -2,13 +2,14 @@
  * Quick Play and custom lobbies. Pure logic: no sockets, time comes from the injected Clock (ms).
  * The net layer turns LobbyEvents into ServerMessages and LobbyErrors into { t: 'error' }.
  */
+import { randomInt } from 'node:crypto';
 import {
   INVITE_ALPHABET, LOBBY_SIZES, QUICK_PLAY_COUNTDOWN, QUICK_PLAY_SIZE,
   type ErrorCode, type LobbyConfig, type LobbyMember, type LobbySummary, type LobbyView, type Mode,
 } from '../../../shared/src/protocol';
 import type { StormSpeed } from '../../../shared/src/rules';
 import type { Clock, Guest, LaunchPlan, LobbyEvents, LobbyManagerApi } from '../contracts';
-import { uniqueName } from './identity';
+import { BOT_ID_PREFIX, uniqueName } from './identity';
 import { pickBotNames } from './names';
 
 export class LobbyError extends Error {
@@ -47,10 +48,34 @@ function quickPlayConfig(mode: Mode): LobbyConfig {
   return { mode, maxPlayers: QUICK_PLAY_SIZE, bots: true, stormSpeed: 'normal', gulag: true, visibility: 'public' };
 }
 
-/** Team for the seat-th member (join order). */
-function teamOf(mode: Mode, seat: number): number {
-  return mode === 'duos' ? Math.floor(seat / 2) : seat;
+/** Default RNG for invite codes and bot names: crypto-backed so private invite codes can't be predicted. */
+function secureRandom(): number {
+  return randomInt(0x1000000000000 - 1) / 0x1000000000000;
 }
+
+/** Team size for a mode. */
+function teamSize(mode: Mode): number {
+  return mode === 'duos' ? 2 : 1;
+}
+
+/**
+ * Picks a team for a new member: the lowest team with an open seat (Duos: a partner who lost their
+ * teammate gets the next joiner), otherwise the lowest unused team number. Teams are kept per member so
+ * someone leaving never reshuffles the remaining pairs.
+ */
+function openTeam(mode: Mode, teams: readonly number[]): number {
+  const size = teamSize(mode);
+  const counts = new Map<number, number>();
+  for (const t of teams) counts.set(t, (counts.get(t) ?? 0) + 1);
+  let best = -1;
+  for (const [t, n] of counts) if (n < size && (best < 0 || t < best)) best = t;
+  if (best >= 0) return best;
+  let t = 0;
+  while (counts.has(t)) t++;
+  return t;
+}
+
+interface Member extends Guest { team: number }
 
 interface Lobby {
   id: string;
@@ -58,7 +83,7 @@ interface Lobby {
   code: string;
   config: LobbyConfig;
   /** Join order; members[0] is host for custom lobbies. */
-  members: Guest[];
+  members: Member[];
   /** Quick play: clock ms when it auto-launches. */
   deadline: number | null;
   /** Last countdown second sent with lobbyChanged. */
@@ -72,7 +97,7 @@ export class LobbyManager implements LobbyManagerApi {
   private readonly openQuickPlay = new Map<Mode, Lobby>();
   private nextId = 1;
 
-  constructor(private readonly events: LobbyEvents, private readonly clock: Clock, private readonly rng: () => number = Math.random) {}
+  constructor(private readonly events: LobbyEvents, private readonly clock: Clock, private readonly rng: () => number = secureRandom) {}
 
   quickPlay(guest: Guest, mode: Mode): LobbyView {
     if (mode !== 'solo' && mode !== 'duos') throw new LobbyError('bad-message', 'Unknown mode');
@@ -122,7 +147,13 @@ export class LobbyManager implements LobbyManagerApi {
     if (clean.maxPlayers < lobby.members.length) {
       throw new LobbyError('bad-message', 'Lobby size is smaller than the number of players in it');
     }
+    const modeChanged = clean.mode !== lobby.config.mode;
     lobby.config = clean;
+    if (modeChanged) {
+      // Re-pair everyone in join order for the new team size.
+      const teams: number[] = [];
+      for (const m of lobby.members) teams.push(m.team = openTeam(clean.mode, teams));
+    }
     const view = this.view(lobby);
     this.events.lobbyChanged(view);
     return view;
@@ -130,6 +161,10 @@ export class LobbyManager implements LobbyManagerApi {
 
   start(playerId: string): void {
     const lobby = this.requireHost(playerId);
+    // Without bots a match needs two sides, or it would end on its first tick.
+    if (!lobby.config.bots && new Set(lobby.members.map((m) => m.team)).size < 2) {
+      throw new LobbyError('bad-message', 'Need at least two teams to start without bots');
+    }
     this.launch(lobby, lobby.config.bots);
   }
 
@@ -195,7 +230,8 @@ export class LobbyManager implements LobbyManagerApi {
 
   private addMember(lobby: Lobby, guest: Guest): void {
     const taken = new Set(lobby.members.map((m) => m.name));
-    lobby.members.push({ id: guest.id, name: uniqueName(guest.name, taken) });
+    const team = openTeam(lobby.config.mode, lobby.members.map((m) => m.team));
+    lobby.members.push({ id: guest.id, name: uniqueName(guest.name, taken), team });
     this.byPlayer.set(guest.id, lobby);
   }
 
@@ -222,20 +258,29 @@ export class LobbyManager implements LobbyManagerApi {
 
   private plan(lobby: Lobby, fillBots: boolean): LaunchPlan {
     const { mode, maxPlayers } = lobby.config;
-    const humans = lobby.members.map((m, seat) => ({ id: m.id, name: m.name, team: teamOf(mode, seat) }));
+    const size = teamSize(mode);
+    // Renumber teams 0..n-1 in order of first appearance (leaves can leave gaps).
+    const renumber = new Map<number, number>();
+    for (const m of lobby.members) if (!renumber.has(m.team)) renumber.set(m.team, renumber.size);
+    const humans = lobby.members.map((m) => ({ id: m.id, name: m.name, team: renumber.get(m.team)! }));
     const bots: LaunchPlan['bots'] = [];
     if (fillBots) {
       const count = Math.max(0, maxPlayers - humans.length);
       const names = pickBotNames(count, new Set(humans.map((h) => h.name)), this.rng);
-      const idBase = `bot-${lobby.id}-`;
+      const idBase = `${BOT_ID_PREFIX}${lobby.id}-`;
       const digits = Math.max(1, MIN_BOT_ID - idBase.length);
-      // Seats continue after the humans: in Duos the first bot completes a half-filled human team.
+      // Bots first complete half-filled human teams (Duos), then form new teams after the humans'.
+      const filled = new Map<number, number>();
+      for (const h of humans) filled.set(h.team, (filled.get(h.team) ?? 0) + 1);
+      const seats: number[] = [];
+      for (const [team, n] of [...filled].sort((a, b) => a[0] - b[0])) for (let k = n; k < size; k++) seats.push(team);
+      let nextTeam = renumber.size;
+      while (seats.length < count) {
+        for (let k = 0; k < size; k++) seats.push(nextTeam);
+        nextTeam++;
+      }
       for (let i = 0; i < count; i++) {
-        bots.push({
-          id: idBase + String(i).padStart(digits, '0'),
-          name: names[i],
-          team: teamOf(mode, humans.length + i),
-        });
+        bots.push({ id: idBase + String(i).padStart(digits, '0'), name: names[i], team: seats[i] });
       }
     }
     return { lobbyId: lobby.id, config: { ...lobby.config }, humans, bots };
@@ -250,7 +295,7 @@ export class LobbyManager implements LobbyManagerApi {
     const members: LobbyMember[] = lobby.members.map((m, seat) => ({
       id: m.id,
       name: m.name,
-      team: teamOf(lobby.config.mode, seat),
+      team: m.team,
       host: lobby.kind === 'custom' && seat === 0,
     }));
     return { id: lobby.id, kind: lobby.kind, code: lobby.code, config: { ...lobby.config }, members, countdown: this.countdownOf(lobby) };

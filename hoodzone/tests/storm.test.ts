@@ -45,6 +45,18 @@ describe('planStorm', () => {
     }
   });
 
+  it('ends sensibly: a small but playable last circle, then closes fully at a land centre', () => {
+    for (const speed of SPEEDS) {
+      const plan = planStorm(island, 13, speed);
+      // Circle 7 (second to last) is still a few metres wide; circle 8 closes to a point.
+      expect(plan.radii[6]).toBeGreaterThan(5);
+      expect(plan.radii[6]).toBeLessThan(island.half * 0.1);
+      expect(plan.radii[7]).toBe(0);
+      expect(island.isLand(plan.centers[7].x, plan.centers[7].z)).toBe(true);
+      for (let i = 1; i < 8; i++) expect(plan.radii[i]).toBeLessThan(plan.radii[i - 1]);
+    }
+  });
+
   it('starts from a circle that covers the island corners', () => {
     const v = stormAt(planStorm(island, 5, 'normal'), 0);
     expect(v.x).toBe(0);

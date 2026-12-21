@@ -17,6 +17,12 @@ export const BLOOM_DECAY = 4;
 export const BLOOM_MAX = 8;
 /** After the active weapon changes, firing is blocked this long (client SWAP_LOCK). */
 export const SWAP_LOCK = 0.28;
+/**
+ * Most shots an automatic weapon may fire in one step (client MAX_SHOTS_PER_FRAME), so a long step keeps the
+ * nominal rpm without dumping the magazine. (With inputs clamped to 0.05 s and the fastest gun at 900 rpm,
+ * one shot per step is the norm today; this keeps faster guns or longer steps correct.)
+ */
+export const MAX_SHOTS_PER_STEP = 3;
 /** Starting reserve of the starting weapon's ammo. */
 export const STARTING_AMMO = 45;
 
@@ -43,6 +49,7 @@ export function createArsenal(): Arsenal {
     reloading: 0,
     bloom: 0,
     triggerHeld: false,
+    requestedSlot: 0,
   };
 }
 
@@ -78,10 +85,16 @@ function startReload(a: Arsenal): boolean {
 
 /**
  * One simulation step. `canFire` = false blocks shooting (vaulting, downed, eliminated...).
- * Fire timing carries sub-tick remainders so rates match rpm on average; at most one shot per call.
+ * `channelling` (plate / medkit under way): the automatic reload of an empty magazine waits until the channel
+ * ends (client WeaponSystem); R or a dry trigger pull still start one, and the caller decides who wins.
+ * Fire timing carries sub-tick remainders so rates match rpm on average; an automatic weapon may fire up to
+ * MAX_SHOTS_PER_STEP shots in one step (`shots`), so the rate holds even when a step outlasts the interval.
  */
-export function tickArsenal(a: Arsenal, dt: number, input: PlayerInput, canFire: boolean): { fired: boolean; reloaded: boolean } {
+export function tickArsenal(
+  a: Arsenal, dt: number, input: PlayerInput, canFire: boolean, channelling = false,
+): { fired: boolean; shots: number; reloaded: boolean } {
   let fired = false;
+  let shots = 0;
   let reloaded = false;
   // Carry the sub-tick remainder only if the weapon became ready during this tick (no banking idle time).
   const wasCooling = a.cooldown > 0;
@@ -90,9 +103,12 @@ export function tickArsenal(a: Arsenal, dt: number, input: PlayerInput, canFire:
 
   // --- Slot selection ---
   const want = input.slot;
-  if ((want === 0 || want === 1) && want !== a.active && a.slots[want]) {
-    a.active = want;
-    onWeaponChanged(a);
+  if ((want === 0 || want === 1) && want !== a.requestedSlot) {
+    a.requestedSlot = want;
+    if (want !== a.active && a.slots[want]) {
+      a.active = want;
+      onWeaponChanged(a);
+    }
   }
 
   const slot = a.slots[a.active];
@@ -124,9 +140,13 @@ export function tickArsenal(a: Arsenal, dt: number, input: PlayerInput, canFire:
     const trigger = def.mode === 'auto' ? fireDown : fireDown && !a.triggerHeld;
     if (canFire && trigger && a.cooldown <= 1e-9 && a.reloading <= 0) {
       if (slot.ammoInMag > 0) {
-        slot.ammoInMag--;
-        a.cooldown = (wasCooling ? a.cooldown : 0) + fireIntervalSeconds(def);
-        a.bloom = Math.min(BLOOM_MAX, a.bloom + def.bloomPerShot);
+        if (!wasCooling) a.cooldown = 0;
+        do {
+          slot.ammoInMag--;
+          a.cooldown += fireIntervalSeconds(def);
+          a.bloom = Math.min(BLOOM_MAX, a.bloom + def.bloomPerShot);
+          shots++;
+        } while (def.mode === 'auto' && a.cooldown <= 1e-9 && slot.ammoInMag > 0 && shots < MAX_SHOTS_PER_STEP);
         fired = true;
         a.triggerHeld = true;
       } else {
@@ -135,15 +155,16 @@ export function tickArsenal(a: Arsenal, dt: number, input: PlayerInput, canFire:
         a.triggerHeld = true;
       }
     }
-    // Auto-reload when the magazine runs dry.
-    if (slot.ammoInMag === 0 && a.reloading <= 0 && a.cooldown <= 0 && a.ammo[def.ammo] > 0) startReload(a);
+    // Auto-reload when the magazine runs dry, but never over a heal / plate channel.
+    if (slot.ammoInMag === 0 && !channelling && a.reloading <= 0 && a.cooldown <= 0 && a.ammo[def.ammo] > 0) startReload(a);
   }
   // Semi/pump/bolt: a press held through the cooldown still fires once when ready; releasing re-arms.
   if (!fireDown) a.triggerHeld = false;
   else if (def?.mode === 'auto') a.triggerHeld = true;
 
-  if (!fired && a.cooldown < 0) a.cooldown = 0;
-  return { fired, reloaded };
+  // Never bank idle time (also covers a burst capped by MAX_SHOTS_PER_STEP).
+  if (a.cooldown < 0) a.cooldown = 0;
+  return { fired, shots, reloaded };
 }
 
 function addAmmo(a: Arsenal, type: AmmoType, amount: number): number {

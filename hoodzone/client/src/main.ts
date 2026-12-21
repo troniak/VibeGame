@@ -9,6 +9,7 @@ import { generateLoot } from '../../shared/src/loot';
 import { AssetManager } from './assets/AssetManager';
 import { createWorldView } from './world/WorldView';
 import { Input } from './game/input';
+import { LockFlow, type LockAction, type Screen } from './game/lockflow';
 import { GameSession } from './game/GameSession';
 import { Hud } from './ui/Hud';
 import { MapOverlay } from './ui/MapOverlay';
@@ -21,10 +22,8 @@ import { NetClient } from './net/NetClient';
 import { loadIdentity, saveCallsign } from './net/identity';
 import { resolveServerUrl } from './net/serverUrl';
 import { GameAudio } from './audio/GameAudio';
-import type { MatchResult, MatchStart } from '../../shared/src/protocol';
+import type { MatchResult, MatchStart, Mode } from '../../shared/src/protocol';
 import type { GameEvents, GameSessionApi, HitKind, Quality, Settings, SoundCue } from './types';
-
-type State = 'start' | 'playing' | 'paused' | 'map';
 
 const params = new URLSearchParams(location.search);
 
@@ -51,7 +50,10 @@ let settings: Settings = loadSettings();
 
 const pixelRatioFor = (q: Quality) => Math.min(window.devicePixelRatio, q === 'high' ? 2 : q === 'medium' ? 1.5 : 1);
 
-const renderer = new THREE.WebGLRenderer({ antialias: settings.quality !== 'low', powerPreference: 'high-performance' });
+// MSAA is fixed when the WebGL context is created, so a Quality change only toggles it on the next load
+// (the settings menu says so). Pixel ratio and shadows change live.
+const bootAntialias = settings.quality !== 'low';
+const renderer = new THREE.WebGLRenderer({ antialias: bootAntialias, powerPreference: 'high-performance' });
 renderer.setPixelRatio(pixelRatioFor(settings.quality));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -78,6 +80,18 @@ function pickSpawn(): { x: number; z: number } {
     if (!inside && island.isLand(x, z)) return { x, z };
   }
   return { x: poi.x, z: poi.z };
+}
+
+/** How long to wait for pointer lock before giving up and showing the previous screen again. */
+const LOCK_TIMEOUT_MS = 1500;
+
+/** Recompile every material, e.g. after renderer.shadowMap.enabled changed (shader defines differ). */
+function invalidateMaterials(root: THREE.Object3D): void {
+  root.traverse(obj => {
+    const mat = (obj as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+    if (!mat) return;
+    for (const m of Array.isArray(mat) ? mat : [mat]) m.needsUpdate = true;
+  });
 }
 
 /** March a ray from the camera to the terrain, for middle-click pings. */
@@ -113,20 +127,30 @@ async function boot() {
     onToast: (text: string) => hud.toast(text),
     onSound: (cue: SoundCue) => audio.play(cue),
   };
-  // Browsers start audio suspended until a user gesture.
-  for (const ev of ['pointerdown', 'keydown'] as const) window.addEventListener(ev, () => audio.unlock(), { capture: true });
 
-  // Practice (Phase 1, offline) is created on demand and only left by reloading the page; online matches use
-  // NetGameSession, which is disposed after the match so Play Again / Return to Lobby need no reload.
+  // Practice (Phase 1, offline) is created on demand; online matches use NetGameSession.
+  // An online session is disposed (scene objects, GPU resources, net listeners) as soon as the match
+  // ends or is left, so the next match starts clean without a page reload. Practice is not disposable,
+  // so leaving practice still reloads the page (pause menu → Restart).
   let session: GameSessionApi | null = null;
   let netSession: NetGameSession | null = null;
   let currentStart: MatchStart | null = null;
+  /** True while the provisional "eliminated" results are up (Solo, or the whole squad is out). */
+  let eliminatedShown = false;
   /** The lobby we were in when the last match launched (Play Again re-queues the same way). */
   let lastLobby: LastLobby | null = null;
   /** Play Again tried to rejoin a custom lobby: if that fails, fall back to Quick Play. */
   let pendingRejoin = false;
 
-  let state: State = 'start';
+  const flow = new LockFlow();
+  const teardown: (() => void)[] = [];
+  const listen = <T extends Event>(target: EventTarget, type: string, fn: (e: T) => void) => {
+    target.addEventListener(type, fn as EventListener);
+    teardown.push(() => target.removeEventListener(type, fn as EventListener));
+  };
+  // Browsers start audio suspended until a user gesture.
+  for (const ev of ['pointerdown', 'keydown']) listen(window, ev, () => audio.unlock());
+
   const map = new MapOverlay(uiRoot, island, (x, z) => session?.togglePing(x, z));
   const menu = new SettingsMenu(uiRoot, settings, {
     onChange(s) {
@@ -137,13 +161,18 @@ async function boot() {
       if (qualityChanged) {
         world.setQuality(s.quality);
         renderer.setPixelRatio(pixelRatioFor(s.quality));
-        renderer.shadowMap.enabled = s.quality !== 'low';
+        const shadows = s.quality !== 'low';
+        if (renderer.shadowMap.enabled !== shadows) {
+          renderer.shadowMap.enabled = shadows;
+          invalidateMaterials(scene);
+        }
       }
       if (!s.showFps) hud.setFps(null);
     },
     onResume: () => resume(),
     onRestart: () => location.reload(),
     returnUrl,
+    antialiasAtBoot: bootAntialias,
   });
   const start = new StartScreen(uiRoot, { onPlay: () => resume(), returnUrl });
   const results = new ResultsScreen(uiRoot);
@@ -180,15 +209,19 @@ async function boot() {
     if (typeof WebSocket === 'undefined') { lobby.setStatus('offline', 'This browser has no WebSocket support'); return; }
     const n = new NetClient(serverUrl, identity);
     net = n;
-    n.onStatus(st => lobby.setStatus(st, st === 'offline' ? 'Game server unreachable. Practice still works.' : undefined));
+    n.onStatus(st => {
+      lobby.setStatus(st, st === 'offline' ? 'Game server unreachable. Practice still works.' : undefined);
+      // The server drops a player from the match when the socket closes, so a reconnect can't resume it.
+      if (st !== 'online' && netSession) abortOnline('Lost connection to the game server.');
+    });
     n.on('welcome', m => lobby.setIdentity(m.name));
     n.on('lobby', m => {
       inLobby = true;
       pendingRejoin = false;
       lastLobby = { kind: m.lobby.kind, code: m.lobby.code, mode: m.lobby.config.mode };
-      lobby.setLobby(m.lobby, identity.id);
+      lobby.setLobby(m.lobby, n.welcome?.id ?? identity.id);
     });
-    n.on('lobbyLeft', () => { inLobby = false; lobby.setLobby(null, identity.id); });
+    n.on('lobbyLeft', () => { inLobby = false; lobby.setLobby(null, n.welcome?.id ?? identity.id); });
     n.on('lobbyList', m => lobby.setLobbyList(m.lobbies));
     n.on('error', m => {
       if (pendingRejoin && (m.code === 'not-found' || m.code === 'full')) {
@@ -225,7 +258,6 @@ async function boot() {
     currentStart = m;
     inLobby = false;
     pendingRejoin = false;
-    lobby.setLobby(null, identity.id);
     netSession = new NetGameSession({ scene, camera, island, loot, assets, input, settings, events, net, start: m, world });
     session = netSession;
     lobby.hide();
@@ -235,112 +267,191 @@ async function boot() {
     start.show();
   }
 
-  function endOnline(result: MatchResult): void {
-    const m = currentStart;
-    state = 'start';
-    input.clear();
-    input.exitLock();
-    menu.close();
-    map.close();
-    audio.silence();
-    audio.play({ kind: 'ui', ui: result.placement <= 1 ? 'victory' : 'defeat' });
-    const teams = m ? new Set(m.players.map(p => p.team)).size : undefined;
-    const selfName = m?.players.find(p => p.id === m.selfId)?.name;
-    results.show(result, { onPlayAgain: playAgain, onLobby: returnToLobby, teams, mode: m?.config.mode, selfName });
-  }
-
-  /** Tear down the online session (scene objects, HUD) and leave its match on the server. */
-  function endSession(): void {
-    if (netSession) {
-      netSession.dispose();
-      if (session === netSession) session = null;
-      netSession = null;
-      net?.send({ t: 'leaveMatch' });
-    }
-    currentStart = null;
-    state = 'start';
+  /** Dispose the online session (Three.js objects, snapshot listener) and release the pointer. */
+  function teardownOnline(): void {
+    releaseToMenus();
     input.clear();
     input.exitLock();
     menu.close();
     map.close();
     start.hide();
-    results.hide();
-    hud.setVisible(false);
+    netSession?.dispose();
+    if (session === netSession) session = null;
+    netSession = null;
+    eliminatedShown = false;
     audio.silence();
   }
 
-  function returnToLobby(): void {
-    endSession();
+  function showLobby(): void {
+    results.hide();
+    hud.setVisible(false);
+    inLobby = false;
+    lobby.setLobby(null, net?.welcome?.id ?? identity.id);
     lobby.show();
     if (!net) connectNet();
   }
 
-  function playAgain(): void {
-    const mode = currentStart?.config.mode ?? 'solo';
-    endSession();
-    lobby.show();
-    if (!net) { connectNet(); return; }
+  function showResults(result: MatchResult, provisional: boolean): void {
+    const m = currentStart;
+    const teams = m ? new Set(m.players.map(p => p.team)).size : undefined;
+    const selfName = m?.players.find(p => p.id === m.selfId)?.name;
+    // Provisional (eliminated, match still running): either button leaves the match first.
+    const leave = () => { if (provisional && netSession) { net?.send({ t: 'leaveMatch' }); teardownOnline(); } };
+    results.show(result, {
+      onPlayAgain: () => { leave(); playAgain(m?.config.mode ?? 'solo'); },
+      onLobby: () => { leave(); showLobby(); },
+      teams, mode: m?.config.mode, selfName, selfId: m?.selfId, provisional,
+    });
+  }
+
+  /** Queue again the way the last match was joined: same Quick Play mode, or rejoin the custom lobby. */
+  function playAgain(mode: Mode): void {
+    showLobby();
+    if (!net) return; // showLobby reconnected; the player picks again once online
     const msg = playAgainMessage(lastLobby, mode);
     pendingRejoin = msg.t === 'joinLobby';
     net.send(msg);
   }
 
-  function resume() {
+  function endOnline(result: MatchResult): void {
+    if (!netSession) return;
+    teardownOnline();
+    audio.play({ kind: 'ui', ui: !result.aborted && result.placement <= 1 ? 'victory' : 'defeat' });
+    showResults(result, false);
+  }
+
+  /** Eliminated with no teammate to watch: show the result now instead of a frozen view until matchEnd. */
+  function showEliminated(result: MatchResult): void {
+    eliminatedShown = true;
+    audio.silence();
+    audio.play({ kind: 'ui', ui: 'defeat' });
+    releaseToMenus();
+    input.clear();
+    input.exitLock();
+    menu.close();
+    map.close();
+    showResults(result, true);
+  }
+
+  function abortOnline(message: string): void {
+    teardownOnline();
+    showLobby();
+    lobby.showError(message);
+  }
+
+  // Shown over the restored screen when the browser refused pointer lock.
+  const lockHint = document.createElement('div');
+  lockHint.className = 'hz-lock-hint';
+  lockHint.hidden = true;
+  uiRoot.append(lockHint);
+  const LOCK_HINTS: Record<Screen, string> = {
+    start: 'The browser blocked mouse capture. Click Play again.',
+    paused: 'The browser blocked mouse capture. Click Resume again.',
+    map: 'The browser blocked mouse capture. Press M again to close the map.',
+  };
+
+  let lockTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearLockTimer = () => { if (lockTimer !== undefined) { clearTimeout(lockTimer); lockTimer = undefined; } };
+  teardown.push(clearLockTimer);
+
+  /** Leave play for the lobby/results screens: back to 'start', dropping any pending lock request. */
+  function releaseToMenus(): void {
+    flow.reset();
+    clearLockTimer();
+    lockHint.hidden = true;
+  }
+
+  function hideScreens() {
     start.hide();
     menu.close();
     map.close();
-    input.clear();
-    input.requestLock();
-    // The state flips to 'playing' when the pointer actually locks.
   }
 
-  function pause() {
-    if (state === 'start' || !session) return;
-    state = 'paused';
-    input.clear();
-    map.close();
-    menu.open();
-  }
-
-  function openMap() {
-    // The island map means nothing inside the Gulag arena.
-    if (session?.hudState().zone === 'gulag') return;
-    state = 'map';
-    input.clear();
-    if (!session) return;
-    map.open(session.hudState());
-    input.exitLock();
-  }
-
-  document.addEventListener('pointerlockchange', () => {
-    if (document.pointerLockElement === renderer.domElement) {
-      state = 'playing';
-      hud.setVisible(true);
-      menu.close();
-      map.close();
-    } else if (state === 'playing') {
-      // The browser released the pointer (usually Esc): show the pause menu.
-      pause();
+  function apply(action: LockAction) {
+    switch (action.kind) {
+      case 'none':
+        return;
+      case 'request': {
+        hideScreens();
+        lockHint.hidden = true;
+        input.clear();
+        const id = flow.currentRequest;
+        clearLockTimer();
+        lockTimer = setTimeout(() => apply(flow.lockFailed(id)), LOCK_TIMEOUT_MS);
+        input.requestLock(() => apply(flow.lockFailed(id)));
+        return;
+      }
+      case 'play':
+        clearLockTimer();
+        lockHint.hidden = true;
+        if (!session) {
+          // A lock that arrives after the match ended (results or lobby showing): give it back.
+          releaseToMenus();
+          input.exitLock();
+          return;
+        }
+        hideScreens();
+        hud.setVisible(true);
+        return;
+      case 'pause':
+        clearLockTimer();
+        lockHint.hidden = true;
+        input.clear();
+        map.close();
+        menu.open();
+        return;
+      case 'restore':
+        clearLockTimer();
+        input.clear();
+        if (action.screen === 'start') start.show();
+        else if (action.screen === 'paused') menu.open();
+        else if (session) map.open(session.hudState());
+        lockHint.textContent = LOCK_HINTS[action.screen];
+        lockHint.hidden = false;
+        return;
     }
-  });
-  document.addEventListener('pointerlockerror', () => {
-    if (state === 'playing') pause();
-  });
+  }
 
-  window.addEventListener('keydown', e => {
+  // The state flips to 'playing' only when the pointer actually locks.
+  const resume = () => apply(flow.resume());
+
+  listen(document, 'pointerlockchange', () => {
+    if (document.pointerLockElement === renderer.domElement) apply(flow.locked());
+    // The browser released the pointer while playing (usually Esc): show the pause menu.
+    else apply(flow.unlocked());
+  });
+  listen(document, 'pointerlockerror', () => apply(flow.lockFailed()));
+  // Fallback: a click on the bare canvas while a lock request is pending is a fresh user gesture.
+  listen(renderer.domElement, 'click', () => apply(flow.canvasClick()));
+
+  listen<KeyboardEvent>(window, 'keydown', e => {
+    if (flow.pending !== null) {
+      if (e.code === 'Escape') { e.preventDefault(); apply(flow.cancelPending()); }
+      else if (e.code === 'KeyM' && !e.repeat && flow.pending === 'map') { e.preventDefault(); resume(); }
+      return;
+    }
+    const state = flow.state;
     if (e.code === 'KeyM' && !e.repeat) {
-      if (state === 'playing') { e.preventDefault(); openMap(); }
-      else if (state === 'map') { e.preventDefault(); resume(); }
+      // The island map means nothing inside the Gulag arena.
+      if (state === 'playing' && session && session.hudState().zone !== 'gulag') {
+        e.preventDefault();
+        flow.openMap();
+        lockHint.hidden = true;
+        input.clear();
+        map.open(session.hudState());
+        input.exitLock();
+      } else if (state === 'map') { e.preventDefault(); resume(); }
     } else if (e.code === 'Escape' && state === 'playing') {
       // Browsers normally release pointer lock on Esc themselves; this covers ones that don't.
       input.exitLock();
     } else if (e.code === 'Escape' && state === 'map') {
       e.preventDefault();
-      pause();
+      lockHint.hidden = true;
+      apply(flow.pause());
     }
   });
 
-  window.addEventListener('resize', () => {
+  listen(window, 'resize', () => {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
@@ -356,8 +467,10 @@ async function boot() {
   let fpsTime = 0, fpsFrames = 0;
   renderer.setAnimationLoop(time => {
     timer.update(time);
-    const dt = Math.min(timer.getDelta(), 0.05);
-    if (state === 'playing' && session) {
+    // GameSession sub-steps large frames itself (NetGameSession clamps its own step); this only
+    // guards against tab-switch spikes.
+    const dt = Math.min(timer.getDelta(), 0.25);
+    if (flow.state === 'playing' && session) {
       session.update(dt);
       if (input.pressed('Mouse1')) {
         const hit = terrainHitFromCamera();
@@ -365,14 +478,20 @@ async function boot() {
       }
     }
     input.endFrame();
+    if (netSession && !eliminatedShown) {
+      const out = netSession.eliminatedResult();
+      if (out) showEliminated(out);
+    }
     session?.render(dt);
     world.update(dt, camera.position);
     if (session) {
       const hudState = session.hudState();
       hud.setFov(camera.fov);
       hud.update(hudState, dt);
-      if (state === 'map') map.update(hudState);
+      if (flow.state === 'map' && flow.pending === null) map.update(hudState);
       audio.update(hudState, dt, { x: camera.position.x, y: camera.position.y, z: camera.position.z, yaw: -camera.rotation.y });
+    } else {
+      audio.update(null, dt, { x: camera.position.x, y: camera.position.y, z: camera.position.z, yaw: -camera.rotation.y });
     }
     renderer.render(scene, camera);
 
@@ -381,6 +500,21 @@ async function boot() {
       if (settings.showFps) hud.setFps(Math.round(fpsFrames / fpsTime));
       fpsTime = 0; fpsFrames = 0;
     }
+  });
+
+  // Dev only: if Vite ever disposes this module instead of reloading the page, release
+  // listeners, the render loop and the GL context. (Without an accept() handler Vite does a
+  // full reload, which frees all of this anyway.)
+  import.meta.hot?.dispose(() => {
+    for (const t of teardown) t();
+    input.exitLock();
+    input.dispose();
+    map.dispose();
+    timer.disconnect();
+    renderer.setAnimationLoop(null);
+    renderer.dispose();
+    renderer.domElement.remove();
+    uiRoot.innerHTML = '';
   });
 }
 
