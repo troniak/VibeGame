@@ -9,18 +9,22 @@ HoodZone code, and start after your friend joins. The match code is separate fro
 ## Keep the game updated
 
 The repository-root `render.yaml` specifies Node 24, branch `main`, one free web-service instance,
-and `autoDeployTrigger: checksPass`. The `HoodZone online checks` GitHub workflow builds the game
-and tests real multiplayer on pushes and pull requests. HoodZone source changes trigger a deploy
-after checks pass; hall-only changes do not restart this server.
+and `autoDeployTrigger: commit`. HoodZone source changes trigger a deploy; hall-only changes do
+not restart this server. Changes to `render.yaml` or the HoodZone workflow also trigger a deploy.
+Render runs `npm ci --include=dev && npm run build && npm run test:online` before releasing the
+game. A failed build or multiplayer check keeps the previous working release available. The
+`HoodZone online checks` GitHub workflow independently runs the same checks on pushes and pull
+requests. Release safety therefore does not depend on Render receiving GitHub check notifications.
 
 In the live Render service, **Settings → Build & Deploy → Auto-Deploy** must also be set to
-**After CI Checks Pass**. A manually created service can otherwise remain on Off even when
+**On Commit**. A manually created service can otherwise remain on Off even when
 the repository's Blueprint requests automatic updates. Automatic deploys require a connected
 Git provider. If Render only has a public repository URL, connect the GitHub repository before
 enabling auto-deploys. Do not put deploy keys, hooks or credentials in this public repository.
 
 After enabling auto-deploys, use **Manual Deploy → Deploy latest commit** once if the service is
-behind. Future HoodZone commits should deploy automatically after their checks pass.
+behind. Future HoodZone commits should deploy automatically and pass Render's build and multiplayer
+checks before becoming live.
 
 `GET /health` reports `ok`, live counts and `revision` (Render's running Git commit).
 Compare `revision` with the last successful HoodZone deploy's commit. A later hall-only commit
