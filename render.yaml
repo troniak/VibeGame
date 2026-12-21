@@ -4,12 +4,16 @@ services:
     name: vibegame-hoodzone
     runtime: node
     rootDir: hoodzone
+    branch: main
     plan: free
     numInstances: 1
     buildCommand: npm ci --include=dev && npm run build
     startCommand: npm start
     healthCheckPath: /health
-    autoDeployTrigger: commit
+    autoDeployTrigger: checksPass
+    buildFilter:
+      paths:
+        - hoodzone/**
     envVars:
       - key: NODE_VERSION
         value: '24'

@@ -1,0 +1,36 @@
+name: HoodZone online checks
+
+on:
+  push:
+    branches: [main]
+    paths: ['hoodzone/**', 'render.yaml', '.github/workflows/hoodzone.yml']
+  pull_request:
+    paths: ['hoodzone/**', 'render.yaml', '.github/workflows/hoodzone.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hoodzone-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  online:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: hoodzone
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: hoodzone/package-lock.json
+      - run: npm ci --include=dev
+      - run: npm run build
+      - run: npm run test:online
