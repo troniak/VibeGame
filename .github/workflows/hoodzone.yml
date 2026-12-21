@@ -34,3 +34,21 @@ jobs:
       - run: npm ci --include=dev
       - run: npm run build
       - run: npm run test:online
+
+  deploy:
+    needs: online
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - name: Deploy checked commit and verify live revision
+        run: node hoodzone/scripts/deploy-render.mjs
+        env:
+          HOODZONE_RENDER_DEPLOY_HOOK: ${{ secrets.HOODZONE_RENDER_DEPLOY_HOOK }}
+          EXPECTED_REVISION: ${{ github.sha }}

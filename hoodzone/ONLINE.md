@@ -8,23 +8,25 @@ HoodZone code, and start after your friend joins. The match code is separate fro
 
 ## Keep the game updated
 
-The repository-root `render.yaml` specifies Node 24, branch `main`, one free web-service instance,
-and `autoDeployTrigger: commit`. HoodZone source changes trigger a deploy; hall-only changes do
-not restart this server. Changes to `render.yaml` or the HoodZone workflow also trigger a deploy.
-Render runs `npm ci --include=dev && npm run build && npm run test:online` before releasing the
-game. A failed build or multiplayer check keeps the previous working release available. The
-`HoodZone online checks` GitHub workflow independently runs the same checks on pushes and pull
-requests. Release safety therefore does not depend on Render receiving GitHub check notifications.
+The `HoodZone online checks` GitHub Actions workflow builds and tests multiplayer on pushes
+and pull requests. Once its checks pass on `main`, its deployment job calls the existing HoodZone
+service's private Render deploy hook with that exact tested commit. Pull requests never run the
+deployment job or receive its secret. The job waits until `/health` reports the tested revision;
+a timeout fails the workflow instead of reporting an unverified release.
 
-In the live Render service, **Settings → Build & Deploy → Auto-Deploy** must also be set to
-**On Commit**. A manually created service can otherwise remain on Off even when
-the repository's Blueprint requests automatic updates. Automatic deploys require a connected
-Git provider. If Render only has a public repository URL, connect the GitHub repository before
-enabling auto-deploys. Do not put deploy keys, hooks or credentials in this public repository.
+Store the existing service's hook in the **troniak/VibeGame repository Actions secret** named
+`HOODZONE_RENDER_DEPLOY_HOOK`. Keep the hook out of public files, logs and chat. This credential
+can trigger deployments of HoodZone only; it does not grant access to the whole Render account.
+GitHub collaborators who can modify this repository's workflows can use the secret to deploy it.
+The hook targets Render service `srv-dcko0pt6e07s73cr9if0`; preserve that service and its public URL.
 
-After enabling auto-deploys, use **Manual Deploy → Deploy latest commit** once if the service is
-behind. Future HoodZone commits should deploy automatically and pass Render's build and multiplayer
-checks before becoming live.
+The repository-root `render.yaml` specifies Node 24, branch `main`, and one free web-service
+instance. Its native Render `autoDeployTrigger` is intentionally `off`: GitHub Actions provides
+automatic deployment after checks, including when Render has no connected Git provider. Do not
+switch native auto-deploy on as a substitute for the workflow or add the hook to `render.yaml`.
+HoodZone source, workflow and `render.yaml` changes run this pipeline; hall-only changes do not
+restart this server. Render repeats the build and multiplayer tests before releasing the game:
+`npm ci --include=dev && npm run build && npm run test:online`. A failure keeps the previous release.
 
 `GET /health` reports `ok`, live counts and `revision` (Render's running Git commit).
 Compare `revision` with the last successful HoodZone deploy's commit. A later hall-only commit
