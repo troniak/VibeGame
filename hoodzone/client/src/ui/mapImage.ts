@@ -151,3 +151,104 @@ export function renderIslandCanvas(island: Island, px: number): HTMLCanvasElemen
   byPx.set(px, canvas);
   return canvas;
 }
+
+// ---------- Phase 2 overlays (storm circles, teammates), shared by the minimap and the full map ----------
+
+/** Squad colour for teammate markers and nameplates. */
+export const TEAM_COLOR = '#5ee0a0';
+/** Storm tint used for the shading outside the safe zone. */
+export const STORM_COLOR = 'rgba(132, 58, 214, 0.42)';
+
+export interface MapStorm { x: number; z: number; radius: number; nextX: number; nextZ: number; nextRadius: number }
+/** World (x, z) → canvas (u, v) in css px. */
+export type MapProjector = (x: number, z: number) => [number, number];
+
+/**
+ * Purple shading outside the current safe zone, a white outline around it and a dashed white
+ * outline for the next circle. `w`/`h` are the canvas size in css px; `pxPerMetre` the map scale.
+ */
+export function drawStormOverlay(
+  ctx: CanvasRenderingContext2D, storm: MapStorm, project: MapProjector, pxPerMetre: number, w: number, h: number,
+): void {
+  const [u, v] = project(storm.x, storm.z);
+  const r = Math.max(0, storm.radius * pxPerMetre);
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, w, h);
+  if (r > 0) ctx.arc(u, v, r, 0, Math.PI * 2, true);
+  ctx.fillStyle = STORM_COLOR;
+  ctx.fill('evenodd');
+
+  if (r > 0) {
+    ctx.beginPath();
+    ctx.arc(u, v, r, 0, Math.PI * 2);
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+    ctx.shadowColor = 'rgba(0,0,0,0.6)';
+    ctx.shadowBlur = 3;
+    ctx.stroke();
+  }
+  const nr = storm.nextRadius * pxPerMetre;
+  const differs = Math.abs(storm.nextRadius - storm.radius) > 0.5 || Math.hypot(storm.nextX - storm.x, storm.nextZ - storm.z) > 0.5;
+  if (nr > 0 && differs) {
+    const [nu, nv] = project(storm.nextX, storm.nextZ);
+    ctx.beginPath();
+    ctx.arc(nu, nv, nr, 0, Math.PI * 2);
+    ctx.setLineDash([6, 5]);
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+    ctx.shadowBlur = 0;
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  ctx.restore();
+}
+
+/** Teammate dots with a name tag. `clampTo` (css px) pins off-screen teammates to the edge. */
+export function drawTeammateMarkers(
+  ctx: CanvasRenderingContext2D, mates: { x: number; z: number; name: string }[], project: MapProjector,
+  opts: { size?: number; font?: string; clampTo?: number; labels?: boolean } = {},
+): void {
+  const size = opts.size ?? 5;
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'bottom';
+  ctx.font = opts.font ?? '700 11px "Barlow Condensed","Arial Narrow",system-ui,sans-serif';
+  for (const m of mates) {
+    let [u, v] = project(m.x, m.z);
+    const S = opts.clampTo;
+    if (S !== undefined) {
+      const pad = size + 3;
+      if (u < pad || u > S - pad || v < pad || v > S - pad) {
+        const dx = u - S / 2, dz = v - S / 2;
+        const k = (S / 2 - pad) / Math.max(Math.abs(dx), Math.abs(dz), 1e-6);
+        u = S / 2 + dx * k;
+        v = S / 2 + dz * k;
+      }
+    }
+    ctx.beginPath();
+    ctx.arc(u, v, size, 0, Math.PI * 2);
+    ctx.fillStyle = TEAM_COLOR;
+    ctx.strokeStyle = 'rgba(0,0,0,0.75)';
+    ctx.lineWidth = 1.5;
+    ctx.fill();
+    ctx.stroke();
+    if (opts.labels !== false && m.name) {
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(5,8,12,0.75)';
+      ctx.strokeText(m.name, u, v - size - 2);
+      ctx.fillStyle = TEAM_COLOR;
+      ctx.fillText(m.name, u, v - size - 2);
+    }
+  }
+  ctx.restore();
+}
+
+/** Cache key fragment for the Phase 2 overlays (empty in practice mode). */
+export function overlayKey(storm: MapStorm | undefined, mates: { x: number; z: number }[] | undefined): string {
+  let k = '';
+  if (storm) k += `s${storm.x.toFixed(1)},${storm.z.toFixed(1)},${storm.radius.toFixed(1)},${storm.nextX.toFixed(0)},${storm.nextZ.toFixed(0)},${storm.nextRadius.toFixed(0)}`;
+  if (mates) for (const m of mates) k += `t${m.x.toFixed(1)},${m.z.toFixed(1)}`;
+  return k;
+}

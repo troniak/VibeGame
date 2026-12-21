@@ -15,7 +15,14 @@ import { Hud } from './ui/Hud';
 import { MapOverlay } from './ui/MapOverlay';
 import { SettingsMenu, loadSettings } from './ui/settings';
 import { StartScreen } from './ui/StartScreen';
-import type { Quality, Settings } from './types';
+import { LobbyScreen } from './ui/LobbyScreen';
+import { ResultsScreen } from './ui/ResultsScreen';
+import { NetGameSession } from './game/NetGameSession';
+import { NetClient } from './net/NetClient';
+import { loadIdentity, saveCallsign } from './net/identity';
+import { resolveServerUrl } from './net/serverUrl';
+import type { MatchResult, MatchStart } from '../../shared/src/protocol';
+import type { GameSessionApi, HitKind, Quality, Settings } from './types';
 
 const params = new URLSearchParams(location.search);
 
@@ -112,11 +119,17 @@ async function boot() {
 
   const input = new Input(renderer.domElement);
   const hud = new Hud(uiRoot, island);
-  const session = new GameSession({
-    scene, camera, island, loot, assets, input, settings,
-    events: { onHit: kind => hud.hit(kind), onToast: text => hud.toast(text) },
-    spawn: pickSpawn(),
-  });
+  const events = { onHit: (kind: HitKind) => hud.hit(kind), onToast: (text: string) => hud.toast(text) };
+
+  // Practice (Phase 1, offline) is created on demand; online matches use NetGameSession.
+  // An online session is disposed (scene objects, GPU resources, net listeners) as soon as the match
+  // ends or is left, so the next match starts clean without a page reload. Practice is not disposable,
+  // so leaving practice still reloads the page (pause menu → Restart).
+  let session: GameSessionApi | null = null;
+  let netSession: NetGameSession | null = null;
+  let currentStart: MatchStart | null = null;
+  /** True while the provisional "eliminated" results are up (Solo, or the whole squad is out). */
+  let eliminatedShown = false;
 
   const flow = new LockFlow();
   const teardown: (() => void)[] = [];
@@ -125,12 +138,12 @@ async function boot() {
     teardown.push(() => target.removeEventListener(type, fn as EventListener));
   };
 
-  const map = new MapOverlay(uiRoot, island, (x, z) => session.togglePing(x, z));
+  const map = new MapOverlay(uiRoot, island, (x, z) => session?.togglePing(x, z));
   const menu = new SettingsMenu(uiRoot, settings, {
     onChange(s) {
       const qualityChanged = s.quality !== settings.quality;
       settings = s;
-      session.applySettings(s);
+      session?.applySettings(s);
       if (qualityChanged) {
         world.setQuality(s.quality);
         renderer.setPixelRatio(pixelRatioFor(s.quality));
@@ -148,6 +161,140 @@ async function boot() {
     antialiasAtBoot: bootAntialias,
   });
   const start = new StartScreen(uiRoot, { onPlay: () => resume(), returnUrl });
+  const results = new ResultsScreen(uiRoot);
+
+  // ---------- Online: guest identity, server connection, lobbies ----------
+  let identity = loadIdentity();
+  const serverUrl = resolveServerUrl(location);
+  let net: NetClient | null = null;
+
+  const lobby = new LobbyScreen(uiRoot, {
+    practice: startPractice,
+    quickPlay: mode => net?.send({ t: 'quickPlay', mode }),
+    createLobby: config => net?.send({ t: 'createLobby', config }),
+    joinLobby: code => net?.send({ t: 'joinLobby', code }),
+    listLobbies: () => net?.send({ t: 'listLobbies' }),
+    updateLobby: config => net?.send({ t: 'updateLobby', config }),
+    startLobby: () => net?.send({ t: 'startLobby' }),
+    leaveLobby: () => net?.send({ t: 'leaveLobby' }),
+    setCallsign(name) {
+      const err = saveCallsign(name);
+      if (err) return err;
+      const changed = name.trim() !== identity.callsign;
+      identity = loadIdentity();
+      // The server learns the callsign in hello, so reconnect (outside a lobby) to use the new one.
+      if (changed && !inLobby) connectNet();
+      return null;
+    },
+  }, { returnUrl });
+  lobby.setIdentity(identity.callsign);
+  let inLobby = false;
+
+  function connectNet(): void {
+    net?.close();
+    if (typeof WebSocket === 'undefined') { lobby.setStatus('offline', 'This browser has no WebSocket support'); return; }
+    const n = new NetClient(serverUrl, identity);
+    net = n;
+    n.onStatus(st => {
+      lobby.setStatus(st, st === 'offline' ? 'Game server unreachable. Practice still works.' : undefined);
+      // The server drops a player from the match when the socket closes, so a reconnect can't resume it.
+      if (st !== 'online' && netSession) abortOnline('Lost connection to the game server.');
+    });
+    n.on('welcome', m => lobby.setIdentity(m.name));
+    n.on('lobby', m => { inLobby = true; lobby.setLobby(m.lobby, n.welcome?.id ?? identity.id); });
+    n.on('lobbyLeft', () => { inLobby = false; lobby.setLobby(null, n.welcome?.id ?? identity.id); });
+    n.on('lobbyList', m => lobby.setLobbyList(m.lobbies));
+    n.on('error', m => (netSession ? hud.toast(m.message) : lobby.showError(m.message)));
+    n.on('matchStart', m => startOnline(m.start));
+    n.on('matchEnd', m => endOnline(m.result));
+    lobby.setStatus('connecting');
+    n.connect().catch(err => lobby.setStatus('offline', err instanceof Error ? err.message : 'Could not connect'));
+  }
+
+  function startPractice(): void {
+    if (netSession) return;
+    if (!session) {
+      session = new GameSession({ scene, camera, island, loot, assets, input, settings, events, spawn: pickSpawn() });
+    }
+    net?.close();
+    net = null;
+    lobby.hide();
+    resume();
+  }
+
+  function startOnline(m: MatchStart): void {
+    if (!net || session) return;
+    const sameIsland = m.island.seed === island.config.seed && m.island.size === island.config.size;
+    if (!sameIsland) console.warn('Server island differs from the local one', m.island, island.config);
+    currentStart = m;
+    inLobby = false;
+    netSession = new NetGameSession({ scene, camera, island, loot, assets, input, settings, events, net, start: m });
+    session = netSession;
+    lobby.hide();
+    results.hide();
+    hud.setVisible(true);
+    // Pointer lock needs a click, so ask for one.
+    start.show();
+  }
+
+  /** Dispose the online session (Three.js objects, snapshot listener) and release the pointer. */
+  function teardownOnline(): void {
+    releaseToMenus();
+    input.clear();
+    input.exitLock();
+    menu.close();
+    map.close();
+    start.hide();
+    netSession?.dispose();
+    if (session === netSession) session = null;
+    netSession = null;
+    eliminatedShown = false;
+  }
+
+  function showLobby(): void {
+    results.hide();
+    hud.setVisible(false);
+    inLobby = false;
+    lobby.setLobby(null, net?.welcome?.id ?? identity.id);
+    lobby.show();
+    if (!net) connectNet();
+  }
+
+  function showResults(result: MatchResult, provisional: boolean): void {
+    const m = currentStart;
+    const teams = m ? new Set(m.players.map(p => p.team)).size : undefined;
+    const selfName = m?.players.find(p => p.id === m.selfId)?.name;
+    // Provisional (eliminated, match still running): either button leaves the match first.
+    const leave = () => { if (provisional && netSession) { net?.send({ t: 'leaveMatch' }); teardownOnline(); } };
+    results.show(result, {
+      onLobby: () => { leave(); showLobby(); },
+      onPractice: () => { leave(); startPractice(); },
+      teams, mode: m?.config.mode, selfName, selfId: m?.selfId, provisional,
+    });
+  }
+
+  function endOnline(result: MatchResult): void {
+    if (!netSession) return;
+    teardownOnline();
+    showResults(result, false);
+  }
+
+  /** Eliminated with no teammate to watch: show the result now instead of a frozen view until matchEnd. */
+  function showEliminated(result: MatchResult): void {
+    eliminatedShown = true;
+    releaseToMenus();
+    input.clear();
+    input.exitLock();
+    menu.close();
+    map.close();
+    showResults(result, true);
+  }
+
+  function abortOnline(message: string): void {
+    teardownOnline();
+    showLobby();
+    lobby.showError(message);
+  }
 
   // Shown over the restored screen when the browser refused pointer lock.
   const lockHint = document.createElement('div');
@@ -163,6 +310,13 @@ async function boot() {
   let lockTimer: ReturnType<typeof setTimeout> | undefined;
   const clearLockTimer = () => { if (lockTimer !== undefined) { clearTimeout(lockTimer); lockTimer = undefined; } };
   teardown.push(clearLockTimer);
+
+  /** Leave play for the lobby/results screens: back to 'start', dropping any pending lock request. */
+  function releaseToMenus(): void {
+    flow.reset();
+    clearLockTimer();
+    lockHint.hidden = true;
+  }
 
   function hideScreens() {
     start.hide();
@@ -187,6 +341,12 @@ async function boot() {
       case 'play':
         clearLockTimer();
         lockHint.hidden = true;
+        if (!session) {
+          // A lock that arrives after the match ended (results or lobby showing): give it back.
+          releaseToMenus();
+          input.exitLock();
+          return;
+        }
         hideScreens();
         hud.setVisible(true);
         return;
@@ -202,7 +362,7 @@ async function boot() {
         input.clear();
         if (action.screen === 'start') start.show();
         else if (action.screen === 'paused') menu.open();
-        else map.open(session.hudState());
+        else if (session) map.open(session.hudState());
         lockHint.textContent = LOCK_HINTS[action.screen];
         lockHint.hidden = false;
         return;
@@ -229,7 +389,7 @@ async function boot() {
     }
     const state = flow.state;
     if (e.code === 'KeyM' && !e.repeat) {
-      if (state === 'playing') {
+      if (state === 'playing' && session) {
         e.preventDefault();
         flow.openMap();
         lockHint.hidden = true;
@@ -255,16 +415,18 @@ async function boot() {
 
   loading.remove();
   hud.setVisible(false);
-  start.show();
+  lobby.show();
+  connectNet();
 
   const timer = new THREE.Timer();
   timer.connect(document);
   let fpsTime = 0, fpsFrames = 0;
   renderer.setAnimationLoop(time => {
     timer.update(time);
-    // GameSession sub-steps large frames itself; this only guards against tab-switch spikes.
+    // GameSession sub-steps large frames itself (NetGameSession clamps its own step); this only
+    // guards against tab-switch spikes.
     const dt = Math.min(timer.getDelta(), 0.25);
-    if (flow.state === 'playing') {
+    if (flow.state === 'playing' && session) {
       session.update(dt);
       if (input.pressed('Mouse1')) {
         const hit = terrainHitFromCamera();
@@ -272,12 +434,18 @@ async function boot() {
       }
     }
     input.endFrame();
-    session.render(dt);
+    if (netSession && !eliminatedShown) {
+      const out = netSession.eliminatedResult();
+      if (out) showEliminated(out);
+    }
+    session?.render(dt);
     world.update(dt, camera.position);
-    const hudState = session.hudState();
-    hud.setFov(camera.fov);
-    hud.update(hudState, dt);
-    if (flow.state === 'map' && flow.pending === null) map.update(hudState);
+    if (session) {
+      const hudState = session.hudState();
+      hud.setFov(camera.fov);
+      hud.update(hudState, dt);
+      if (flow.state === 'map' && flow.pending === null) map.update(hudState);
+    }
     renderer.render(scene, camera);
 
     fpsTime += dt; fpsFrames++;

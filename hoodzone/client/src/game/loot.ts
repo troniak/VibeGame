@@ -299,7 +299,20 @@ export class LootManager {
     return [r.message];
   }
 
-  private open(c: LiveContainer): void {
+  // ---------- Server-driven loot (online matches) ----------
+
+  /** Remove a floor item by id (picked up on the server). */
+  removeById(id: number): void {
+    for (const it of this.items) if (it.id === id) { this.removeItem(it); return; }
+  }
+
+  /** Show a container as opened. Online, the server spills its contents as separate floor loot. */
+  openById(id: number, spill = false): void {
+    const c = this.containers.find(k => k.id === id);
+    if (c) this.open(c, spill);
+  }
+
+  private open(c: LiveContainer, spill = true): void {
     if (c.opened) return;
     c.opened = true;
     this.gridRemove(c);
@@ -309,7 +322,7 @@ export class LootManager {
     this.root.remove(c.obj);
     this.root.add(open);
     c.obj = open;
-    this.scatter(c.data.contents.map(i => ({ ...i })), c.x, c.y, c.z, c.obj.rotation.y);
+    if (spill) this.scatter(c.data.contents.map(i => ({ ...i })), c.x, c.y, c.z, c.obj.rotation.y);
   }
 
   /** Drop a weapon (keeping its loaded rounds) on the ground at the player's feet. */
@@ -318,6 +331,25 @@ export class LootManager {
     const x = feet.x + Math.cos(a) * 0.6, z = feet.z + Math.sin(a) * 0.6;
     const y = Math.max(this.island.surfaceAt(x, z, feet.y + 0.5), 0);
     this.spawn({ kind: 'weapon', weapon: slot.weapon, rarity: slot.rarity }, x, y, z, slot.ammoInMag, undefined, true);
+  }
+
+  /**
+   * Remove all loot from the scene and free what this manager owns (ring/beam geometry and materials).
+   * Model instances come from AssetManager.create(), which clones and shares geometry/materials with its
+   * templates, so those are only detached, not disposed.
+   */
+  dispose(): void {
+    this.root.removeFromParent();
+    this.root.clear();
+    this.items.clear();
+    this.containers.length = 0;
+    this.grid.clear();
+    this.ringGeo.dispose();
+    this.beamGeo.dispose();
+    for (const m of this.ringMats.values()) m.dispose();
+    for (const m of this.beamMats.values()) m.dispose();
+    this.ringMats.clear();
+    this.beamMats.clear();
   }
 
   // ---------- Per frame ----------

@@ -132,4 +132,21 @@ describe('LockFlow', () => {
     expect(f.pause()).toEqual({ kind: 'none' });
     expect(f.state).toBe('start');
   });
+
+  it('reset (online match ended) returns to start and ignores the old request', () => {
+    const f = new LockFlow();
+    f.resume();
+    f.locked();
+    expect(f.unlocked()).toEqual({ kind: 'pause' });
+    f.resume();
+    const stale = f.currentRequest;
+    f.reset();
+    expect(f.state).toBe('start');
+    expect(f.pending).toBeNull();
+    expect(f.lockFailed(stale)).toEqual({ kind: 'none' });
+    expect(f.unlocked()).toEqual({ kind: 'none' });
+    // A later Play from the start screen works as usual.
+    expect(f.resume()).toEqual({ kind: 'request' });
+    expect(f.locked()).toEqual({ kind: 'play' });
+  });
 });

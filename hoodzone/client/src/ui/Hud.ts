@@ -3,8 +3,8 @@ import type { HitKind, HudApi, HudState, WeaponSlotView } from '../types';
 import type { Island } from '../../../shared/src/island';
 import { gridLabel } from '../../../shared/src/map';
 import { AMMO_NAMES, RARITIES } from '../../../shared/src/weapons';
-import { HEALTH } from '../../../shared/src/rules';
-import { renderIslandCanvas } from './mapImage';
+import { HEALTH, STORM_CIRCLES } from '../../../shared/src/rules';
+import { drawStormOverlay, drawTeammateMarkers, overlayKey, renderIslandCanvas } from './mapImage';
 import { el } from './settings';
 
 const ACCENT = '#ff6a3d';
@@ -16,6 +16,51 @@ const COMPASS_SPAN = 150;
 const TOAST_MS = 3000;
 const TOAST_MAX = 4;
 const DIRS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+/** Kill feed lines stay this long, then fade. */
+const FEED_MS = 6000;
+const FEED_MAX = 5;
+
+// ---------- Pure formatting helpers (tested in tests/ui-format.test.ts) ----------
+
+/** 42 → "0:42", 90 → "1:30", 3725 → "62:05". Negative / NaN → "0:00". Rounds up so 0.2 s shows "0:01". */
+export function formatClock(seconds: number): string {
+  const t = Number.isFinite(seconds) ? Math.max(0, Math.ceil(seconds)) : 0;
+  const m = Math.floor(t / 60), sec = t % 60;
+  return `${m}:${sec < 10 ? '0' : ''}${sec}`;
+}
+
+/** Storm panel text: "Circle 3/8" and "Storm closing 0:42" / "Next circle 1:30" / "Final circle". `circle` is 0-based. */
+export function stormStatus(storm: { circle: number; closing: boolean; phaseRemaining: number }, total = STORM_CIRCLES.length): { circle: string; timer: string } {
+  const n = Math.max(1, Math.min(total, Math.floor(storm.circle) + 1));
+  const circle = `Circle ${n}/${total}`;
+  if (storm.phaseRemaining <= 0) return { circle, timer: 'Final circle' };
+  return { circle, timer: `${storm.closing ? 'Storm closing' : 'Next circle'} ${formatClock(storm.phaseRemaining)}` };
+}
+
+/** Kill feed line, e.g. killFeedLine('Hawk', 'Moss', 'Ranger') → "Hawk ⟶ Moss (Ranger)", storm deaths "Moss ⟶ storm". */
+export function killFeedLine(killer: string | null, victim: string, how: string | null, cause: 'weapon' | 'storm' | 'bleed' | 'fall' = 'weapon'): string {
+  if (cause === 'storm') return `${victim} lost to the storm`;
+  if (cause === 'fall') return `${victim} fell too far`;
+  if (cause === 'bleed' && !killer) return `${victim} bled out`;
+  if (!killer || killer === victim) return `${victim} was eliminated`;
+  return how ? `${killer} ⟶ ${victim} (${how})` : `${killer} ⟶ ${victim}`;
+}
+
+/**
+ * Line-level diff for the kill feed: which lines of `next` (newest first) are new compared to
+ * `prev`, honouring duplicates. Returns the indices into `next` that are new.
+ */
+export function newFeedLines(prev: readonly string[], next: readonly string[]): number[] {
+  const left = new Map<string, number>();
+  for (const p of prev) left.set(p, (left.get(p) ?? 0) + 1);
+  const out: number[] = [];
+  for (let i = 0; i < next.length; i++) {
+    const c = left.get(next[i]) ?? 0;
+    if (c > 0) left.set(next[i], c - 1);
+    else out.push(i);
+  }
+  return out;
+}
 
 /** Caches the last value so the DOM is touched only on change. */
 class Cell<T> {
@@ -116,6 +161,27 @@ export class Hud implements HudApi {
   private readonly fpsShown: Cell<boolean>;
   private readonly visible: Cell<boolean>;
 
+  // ---- Phase 2 (online only; every element stays hidden while the optional HudState fields are undefined)
+  private readonly teamsBox: Cell<boolean>;
+  private readonly teams: Cell<string>;
+  private readonly stormPanel: Cell<boolean>;
+  private readonly stormCircle: Cell<string>;
+  private readonly stormTimer: Cell<string>;
+  private readonly stormIn: Cell<boolean>;
+  private readonly stormClosing: Cell<boolean>;
+  private readonly vignette: Cell<boolean>;
+  private readonly feedEl: HTMLElement;
+  private feed: { text: string; el: HTMLElement; born: number }[] = [];
+  private readonly squadEl: HTMLElement;
+  private squadKey = '';
+  private readonly downedShown: Cell<boolean>;
+  private readonly downedBleed: Cell<string>;
+  private readonly downedRevive: Cell<string>;
+  private readonly downedReviving: Cell<boolean>;
+  private readonly downedLabel: Cell<string>;
+  private readonly specShown: Cell<boolean>;
+  private readonly specName: Cell<string>;
+
   private fovDeg = 80;
   private readonly onResize = () => this.layout();
 
@@ -124,6 +190,12 @@ export class Hud implements HudApi {
     this.mapSrc = renderIslandCanvas(island, MINIMAP_SOURCE_PX);
     this.el = el('div', 'hz-hud');
     this.el.id = 'hz-hud';
+
+    // ---- storm vignette (under everything else)
+    const vig = el('div', 'hz-storm-vignette');
+    this.vignette = shown(vig);
+    this.vignette.set(false);
+    this.el.append(vig);
 
     // ---- top-left info
     const info = el('div', 'hz-info');
@@ -135,6 +207,10 @@ export class Hud implements HudApi {
       return v;
     };
     this.alive = text(stat('Alive'));
+    const teamsV = stat('Teams');
+    this.teams = text(teamsV);
+    this.teamsBox = shown(teamsV.parentElement!);
+    this.teamsBox.set(false);
     this.kills = text(stat('Kills'));
     this.ping = text(stat('Ping'));
     this.el.append(info);
@@ -162,10 +238,34 @@ export class Hud implements HudApi {
     const poiEl = el('span', 'hz-minimap-poi');
     mmLoc.append(gridEl, poiEl);
     mm.append(frame, mmLoc);
+    // storm panel under the minimap
+    const sp = el('div', 'hz-panel hz-storm');
+    const spHead = el('div', 'hz-storm-head');
+    const spCircle = el('span', 'hz-storm-circle', '');
+    const spIn = el('span', 'hz-storm-in', 'In storm');
+    spHead.append(el('i', 'hz-storm-icon'), spCircle, spIn);
+    const spTimer = el('div', 'hz-storm-timer', '');
+    sp.append(spHead, spTimer);
+    mm.append(sp);
+    this.stormPanel = shown(sp);
+    this.stormPanel.set(false);
+    this.stormCircle = text(spCircle);
+    this.stormTimer = text(spTimer);
+    this.stormIn = cls(sp, 'is-in');
+    this.stormClosing = cls(sp, 'is-closing');
     this.mmGrid = text(gridEl);
     this.mmPoi = text(poiEl);
     this.mmCtx = setupCanvas(this.mmCanvas, this.mmSize, this.mmSize);
     this.el.append(mm);
+
+    // ---- kill feed (left of the minimap)
+    this.feedEl = el('div', 'hz-feed');
+    this.el.append(this.feedEl);
+
+    // ---- squad (above vitals)
+    this.squadEl = el('div', 'hz-squad');
+    this.squadEl.hidden = true;
+    this.el.append(this.squadEl);
 
     // ---- vitals (bottom-left)
     const vit = el('div', 'hz-panel hz-vitals');
@@ -292,6 +392,34 @@ export class Hud implements HudApi {
     centre.append(this.crosshair, this.hitEl, channel, prompt);
     this.el.append(centre);
 
+    // ---- downed (DBNO) overlay
+    const dn = el('div', 'hz-downed');
+    dn.append(el('div', 'hz-downed-title', 'Downed'));
+    const bleed = el('div', 'hz-downed-bar hz-downed-bleed');
+    const bleedFill = el('div', 'hz-downed-fill');
+    bleed.append(bleedFill);
+    const rev = el('div', 'hz-downed-bar hz-downed-revive');
+    const revFill = el('div', 'hz-downed-fill');
+    const revLabel = el('span', 'hz-downed-label', 'Bleeding out');
+    rev.append(revFill);
+    dn.append(revLabel, bleed, rev, el('div', 'hz-downed-hint', 'Crawl to cover. A teammate can revive you (hold F / E)'));
+    this.downedShown = shown(dn);
+    this.downedShown.set(false);
+    this.downedBleed = style(bleedFill, '--v');
+    this.downedRevive = style(revFill, '--v');
+    this.downedReviving = cls(dn, 'is-reviving');
+    this.downedLabel = text(revLabel);
+    this.el.append(dn);
+
+    // ---- spectating banner
+    const spec = el('div', 'hz-spectate');
+    const specName = el('b', 'hz-spectate-name', '');
+    spec.append(el('span', 'hz-spectate-label', 'Spectating'), specName);
+    this.specShown = shown(spec);
+    this.specShown.set(false);
+    this.specName = text(specName);
+    this.el.append(spec);
+
     // ---- fps
     this.fps = el('div', 'hz-fps', '');
     this.fpsText = text(this.fps);
@@ -323,6 +451,7 @@ export class Hud implements HudApi {
     // Re-run on every resize: size depends on the viewport and devicePixelRatio may have changed.
     this.mmSize = Math.round(Math.min(280, Math.max(170, window.innerHeight * 0.2)));
     this.mmCtx = setupCanvas(this.mmCanvas, this.mmSize, this.mmSize);
+    this.el.style.setProperty('--mm', `${this.mmSize}px`);
     this.cpW = Math.round(Math.min(720, Math.max(380, window.innerWidth * 0.32)));
     this.cpCtx = setupCanvas(this.cpCanvas, this.cpW, this.cpH);
     this.mmKey = this.cpKey = '';
@@ -380,8 +509,94 @@ export class Hud implements HudApi {
     this.promptShown.set(!!s.prompt);
     if (s.prompt) this.prompt.set(s.prompt);
 
+    this.updatePhase2(s);
     this.drawCompass(s);
     this.drawMinimap(s);
+  }
+
+  /** Storm panel, counters, kill feed, squad, DBNO and spectating. All hidden when the fields are undefined. */
+  private updatePhase2(s: HudState): void {
+    this.teamsBox.set(s.teamsAlive !== undefined);
+    if (s.teamsAlive !== undefined) this.teams.set(String(s.teamsAlive));
+
+    const st = s.storm;
+    this.stormPanel.set(!!st);
+    this.vignette.set(!!st?.inStorm);
+    if (st) {
+      const txt = stormStatus(st);
+      this.stormCircle.set(txt.circle);
+      this.stormTimer.set(txt.timer);
+      this.stormIn.set(st.inStorm);
+      this.stormClosing.set(st.closing);
+    }
+
+    this.updateFeed(s.killFeed ?? []);
+    this.updateSquad(s.squad);
+
+    const d = s.downed ?? null;
+    this.downedShown.set(!!d);
+    if (d) {
+      this.downedBleed.set(Math.max(0, Math.min(1, d.bleed)).toFixed(3));
+      const reviving = d.revive !== null;
+      this.downedReviving.set(reviving);
+      this.downedRevive.set(Math.max(0, Math.min(1, d.revive ?? 0)).toFixed(3));
+      this.downedLabel.set(reviving ? 'Being revived' : 'Bleeding out');
+    }
+
+    const spec = s.spectating ?? null;
+    this.specShown.set(!!spec);
+    if (spec) this.specName.set(spec);
+  }
+
+  private updateFeed(lines: string[]): void {
+    const now = performance.now();
+    const shownLines = lines.slice(0, FEED_MAX);
+    const prev = this.feed.map(f => f.text);
+    if (prev.length !== shownLines.length || prev.some((t, i) => t !== shownLines[i])) {
+      const fresh = new Set(newFeedLines(prev, shownLines));
+      const pool = this.feed.slice();
+      const next: typeof this.feed = [];
+      for (let i = 0; i < shownLines.length; i++) {
+        if (!fresh.has(i)) {
+          const j = pool.findIndex(f => f.text === shownLines[i]);
+          if (j >= 0) { next.push(pool[j]); pool.splice(j, 1); continue; }
+        }
+        next.push({ text: shownLines[i], el: el('div', 'hz-feed-line', shownLines[i]), born: now });
+      }
+      for (const f of pool) f.el.remove();
+      this.feed = next;
+      this.feedEl.replaceChildren(...next.map(f => f.el));
+    }
+    for (const f of this.feed) f.el.classList.toggle('is-old', now - f.born > FEED_MS);
+  }
+
+  private updateSquad(squad: HudState['squad']): void {
+    const list = squad ?? [];
+    let key = '';
+    for (const m of list) key += `${m.name}|${Math.ceil(m.hp)}|${Math.ceil(m.armor)}|${m.life};`;
+    if (key === this.squadKey) return;
+    this.squadKey = key;
+    this.squadEl.hidden = list.length === 0;
+    const rows = list.map(m => {
+      const row = el('div', `hz-panel hz-mate is-${m.life}`);
+      const icon = el('i', 'hz-mate-icon');
+      icon.title = m.life;
+      const name = el('span', 'hz-mate-name', m.name);
+      const tag = el('span', 'hz-mate-tag', m.life === 'downed' ? 'Downed' : m.life === 'dead' ? 'Out' : '');
+      const head = el('div', 'hz-mate-head');
+      head.append(icon, name, tag);
+      const armor = el('div', 'hz-mate-bar hz-mate-armor');
+      const af = el('div', 'hz-mate-fill');
+      af.style.setProperty('--v', String(Math.max(0, Math.min(1, m.armor / (HEALTH.plateSlots * HEALTH.plateArmor)))));
+      armor.append(af);
+      const hp = el('div', 'hz-mate-bar hz-mate-hp');
+      const hf = el('div', 'hz-mate-fill');
+      hf.style.setProperty('--v', String(m.life === 'dead' ? 0 : Math.max(0, Math.min(1, m.hp / HEALTH.maxHp))));
+      hp.append(hf);
+      row.append(head, armor, hp);
+      return row;
+    });
+    this.squadEl.replaceChildren(...rows);
   }
 
   private updateSlot(e: SlotEls, v: WeaponSlotView | null, active: boolean): void {
@@ -473,7 +688,7 @@ export class Hud implements HudApi {
   }
 
   private drawMinimap(s: HudState): void {
-    const key = `${s.x.toFixed(1)},${s.z.toFixed(1)},${s.yaw.toFixed(3)}|${this.pingKey(s)}`;
+    const key = `${s.x.toFixed(1)},${s.z.toFixed(1)},${s.yaw.toFixed(3)}|${this.pingKey(s)}|${overlayKey(s.storm, s.teammates)}`;
     if (key === this.mmKey) return;
     this.mmKey = key;
 
@@ -492,6 +707,9 @@ export class Hud implements HudApi {
     ctx.drawImage(this.mapSrc, sx, sz, sw, sw, 0, 0, S, S);
 
     const toMM = (x: number, z: number): [number, number] => [S / 2 + (x - s.x) * scale, S / 2 + (z - s.z) * scale];
+
+    // storm (online only)
+    if (s.storm) drawStormOverlay(ctx, s.storm, toMM, scale, S, S);
 
     // POI names
     ctx.textAlign = 'center';
@@ -530,6 +748,9 @@ export class Hud implements HudApi {
       ctx.stroke();
       ctx.fill();
     }
+
+    // teammates (online only), pinned to the edge when out of range
+    if (s.teammates && s.teammates.length) drawTeammateMarkers(ctx, s.teammates, toMM, { size: 4, clampTo: S });
 
     // player arrow (north-up map, arrow rotates with yaw)
     ctx.save();

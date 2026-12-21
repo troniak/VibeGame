@@ -93,6 +93,16 @@ export class LockFlow {
     return { kind: 'pause' };
   }
 
+  /**
+   * The match ended or was left (online results, lobby): back to 'start' with no request pending.
+   * Bumps the request id so a late timeout or rejection of an earlier request is ignored.
+   */
+  reset(): void {
+    this.state_ = 'start';
+    this.pending_ = null;
+    this.requestId++;
+  }
+
   /** M while playing: open the map (the caller releases the pointer). */
   openMap(): boolean {
     if (this.state_ !== 'playing') return false;

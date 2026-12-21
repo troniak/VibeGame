@@ -2,7 +2,7 @@
 import type { HudState, MapOverlayApi } from '../types';
 import type { Island } from '../../../shared/src/island';
 import { GRID_COLUMNS, GRID_ROWS, gridLabel } from '../../../shared/src/map';
-import { renderIslandCanvas } from './mapImage';
+import { drawStormOverlay, drawTeammateMarkers, overlayKey, renderIslandCanvas } from './mapImage';
 import { el } from './settings';
 
 const ACCENT = '#ff6a3d';
@@ -48,6 +48,8 @@ export class MapOverlay implements MapOverlayApi {
   private cx = 0;
   private cz = 0;
   private key = '';
+  /** Legend entries for the storm and squad (shown only in online matches). */
+  private readonly phase2Legend: HTMLElement[];
   private drag: { x: number; y: number; cx: number; cz: number; moved: boolean } | null = null;
   /** Cached canvas client rect; refreshed on open, resize, zoom change and mousedown. */
   private rect: DOMRect | null = null;
@@ -84,6 +86,14 @@ export class MapOverlay implements MapOverlayApi {
     lg('hz-lg-poi', 'Location');
     lg('hz-lg-ping', 'Ping');
     lg('hz-lg-you', 'You');
+    this.phase2Legend = [];
+    for (const [c, label] of [['hz-lg-zone', 'Safe zone'], ['hz-lg-next', 'Next circle'], ['hz-lg-mate', 'Squad']] as const) {
+      const item = el('span', 'hz-legend-item');
+      item.append(el('i', c), document.createTextNode(label));
+      item.hidden = true;
+      legend.append(item);
+      this.phase2Legend.push(item);
+    }
 
     const foot = el('div', 'hz-map-foot', 'Click to ping · Scroll to zoom · Drag to pan · M to close');
 
@@ -262,6 +272,7 @@ export class MapOverlay implements MapOverlayApi {
     if (s) {
       key += `|${s.x.toFixed(1)},${s.z.toFixed(1)},${s.yaw.toFixed(2)}|`;
       for (const p of s.pings) key += `${p.x.toFixed(1)},${p.z.toFixed(1)};`;
+      key += overlayKey(s.storm, s.teammates);
     }
     if (key === this.key) return;
     this.key = key;
@@ -342,6 +353,8 @@ export class MapOverlay implements MapOverlayApi {
       this.label(text, u, ly, hot ? '#ffb39b' : '#ffffff');
     }
 
+    if (s) this.drawPhase2(s);
+
     if (s) {
       // pings
       for (const p of s.pings) {
@@ -381,6 +394,19 @@ export class MapOverlay implements MapOverlayApi {
       ctx.stroke();
       ctx.fill();
       ctx.restore();
+    }
+  }
+
+  /** Storm circles and teammates (online matches only; no-op in practice mode). */
+  private drawPhase2(s: HudState): void {
+    const S = this.size;
+    this.phase2Legend[0].hidden = this.phase2Legend[1].hidden = !s.storm;
+    this.phase2Legend[2].hidden = !s.teammates || s.teammates.length === 0;
+    if (s.storm) drawStormOverlay(this.ctx, s.storm, (x, z) => this.worldToScreen(x, z), this.pxPerMetre(), S, S);
+    if (s.teammates && s.teammates.length) {
+      drawTeammateMarkers(this.ctx, s.teammates, (x, z) => this.worldToScreen(x, z), {
+        size: 7, font: `700 ${Math.round(Math.max(12, S * 0.02))}px ${FONT}`,
+      });
     }
   }
 

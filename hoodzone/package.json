@@ -13,14 +13,19 @@
     "assets:build": "node tools/assets/blender.mjs build_all.py",
     "assets:mixamo": "node tools/assets/blender.mjs pack_mixamo.py",
     "assets:preview": "node tools/assets/blender.mjs preview.py",
-    "assets:check": "vitest run tests/assets.test.ts"
+    "assets:check": "vitest run tests/assets.test.ts",
+    "server": "tsx server/src/index.ts",
+    "server:dev": "tsx watch server/src/index.ts"
   },
   "dependencies": {
-    "three": "^0.187.0"
+    "three": "^0.187.0",
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@types/node": "^20.19.43",
     "@types/three": "^0.187.0",
+    "@types/ws": "^8.18.2",
+    "tsx": "^4.23.16",
     "typescript": "^5.9.3",
     "vite": "^8.4.4",
     "vitest": "^4.1.12"

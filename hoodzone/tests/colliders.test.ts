@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import { buildPropColliders, CRATE_SIZE, PropColliders, PROP_TREE_MAX } from '../client/src/game/colliders';
+import { buildPropColliders, CRATE_SIZE, PropColliders, PROP_TREE_MAX } from '../shared/src/colliders';
 import { createIsland } from '../shared/src/island';
 import { generateLoot } from '../shared/src/loot';
 import { makeSim } from './weapon-sim';
@@ -155,5 +155,25 @@ describe('weapons: props block shots', () => {
     expect(blocked.lastMax).toBeLessThan(9.6); // stopped at the crate face (cone spread lengthens it a little)
     const open = await shoot(null);
     expect(open.damaged).toBeGreaterThan(0);
+  });
+});
+
+describe('prop colliders are shared (server + client prediction)', () => {
+  it('shared/src/colliders.ts imports nothing from the client or three', async () => {
+    const { readFileSync } = await import('node:fs');
+    const code = readFileSync(new URL('../shared/src/colliders.ts', import.meta.url), 'utf8');
+    expect(code).not.toMatch(/from '(three|\.\.\/.*client)/);
+  });
+
+  it('builds the identical set every time for the same island and loot', () => {
+    const island = createIsland({ seed: 9, size: 1000 });
+    const loot = generateLoot(island);
+    const a = buildPropColliders(island, loot.containers);
+    const b = buildPropColliders(island, loot.containers);
+    expect(a.count).toBe(b.count);
+    for (let i = 0; i < a.count; i += 97) {
+      const p = a.props[i], q = b.props[i];
+      expect([q.kind, q.x, q.z, q.y0, q.y1, q.r, q.cos, q.sin]).toEqual([p.kind, p.x, p.z, p.y0, p.y1, p.r, p.cos, p.sin]);
+    }
   });
 });
