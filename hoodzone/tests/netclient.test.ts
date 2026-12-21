@@ -358,7 +358,7 @@ describe('Predictor', () => {
 function ent(id: string, x: number, yaw = 0, extra: Partial<EntitySnap> = {}): EntitySnap {
   return {
     id, name: id, team: 1, x, y: 0, z: 0, yaw, pitch: 0, crouching: false, life: 'alive', weapon: null, rarity: null,
-    fired: false, hp: null, armor: null, downedHp: null, ...extra,
+    fired: false, hp: null, armor: null, downedHp: null, air: null, ...extra,
   };
 }
 const snap = (tick: number, entities: EntitySnap[]): Snapshot => ({ tick, time: tick * 100, entities } as Snapshot);

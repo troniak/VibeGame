@@ -2,6 +2,7 @@
  * Renders other players from server snapshots (already interpolated by the net layer): an animated
  * CharacterRig per entity with the held weapon, a downed pose, a brief muzzle flash when they fire
  * and a team-coloured nameplate over teammates. Rigs of entities that leave view are pooled.
+ * Phase 3: airborne remotes (EntitySnap.air) dive head-first in freefall and hang under a parachute.
  */
 import * as THREE from 'three';
 import type { AssetManagerApi } from '../types';
@@ -29,6 +30,8 @@ interface Remote {
   pose: THREE.Group;
   rig: CharacterRig;
   hasDowned: boolean;
+  /** Parachute model (created the first time this rig needs one). */
+  chute: THREE.Object3D | null;
   weaponId: WeaponId | null;
   weapon: THREE.Object3D | null;
   muzzle: THREE.Object3D | null;
@@ -57,8 +60,14 @@ export function modelYaw(yaw: number): number {
   return Math.PI - yaw;
 }
 
+/** Freefall dive: pitch the body forward about the feet (radians) and lift it so it pivots near the hips. */
+export const FREEFALL_TILT = Math.PI / 2 * 0.8;
+const FREEFALL_LIFT = 0.9;
+
 /** Picks the clip for a remote from its state and horizontal speed (m/s) and vertical speed. */
-export function chooseClip(e: Pick<EntitySnap, 'life' | 'crouching'>, speed: number, vy: number): CharacterClip {
+export function chooseClip(e: Pick<EntitySnap, 'life' | 'crouching'> & { air?: EntitySnap['air'] }, speed: number, vy: number): CharacterClip {
+  if (e.air === 'parachute') return 'parachute';
+  if (e.air === 'freefall') return 'fall';
   if (e.life === 'downed') return 'downed';
   if (vy < -7) return 'fall';
   if (e.crouching) return 'crouch';
@@ -160,7 +169,7 @@ export class RemotePlayers {
     holder.add(plate);
 
     return {
-      id: '', holder, pose, rig, hasDowned, weaponId: null, weapon: null, muzzle: null,
+      id: '', holder, pose, rig, hasDowned, chute: null, weaponId: null, weapon: null, muzzle: null,
       flash, flashT: 0, plate, plateKey: '', plateCanvas, plateTex,
       lastX: 0, lastY: 0, lastZ: 0, speed: 0, vy: 0, seen: false,
     };
@@ -190,6 +199,7 @@ export class RemotePlayers {
 
   private destroy(r: Remote): void {
     r.rig.dispose();
+    r.chute?.removeFromParent();
     r.flash.removeFromParent();
     r.plateTex.dispose();
     (r.plate.material as THREE.SpriteMaterial).dispose();
@@ -225,10 +235,14 @@ export class RemotePlayers {
       else r.flash.position.set(0, 0, 0);
     }
 
-    // Animation and downed pose.
+    // Animation and downed / freefall pose.
     const downed = e.life === 'downed';
+    const air = e.air ?? null;
     r.rig.play(chooseClip(e, r.speed, r.vy), 0.2);
-    if (downed && !r.hasDowned) {
+    if (air === 'freefall') {
+      r.pose.rotation.x = FREEFALL_TILT;
+      r.pose.position.set(0, FREEFALL_LIFT, 0);
+    } else if (downed && !r.hasDowned) {
       // No downed clip: lie face down (rotate about the feet) and sit a little above the ground.
       r.pose.rotation.x = Math.PI / 2 * 0.92;
       r.pose.position.set(0, 0.25, 0);
@@ -236,11 +250,19 @@ export class RemotePlayers {
       r.pose.rotation.x = 0;
       r.pose.position.set(0, 0, 0);
     }
-    if (r.weapon) r.weapon.visible = !downed;
+    if (r.weapon) r.weapon.visible = !downed && !air;
+    if (air === 'parachute' && !r.chute) {
+      r.chute = this.assets.create('parachute');
+      r.chute.traverse(o => { o.castShadow = true; });
+      // The canopy model sits above its origin (the shoulders).
+      r.chute.position.set(0, 1.45, 0);
+      r.holder.add(r.chute);
+    }
+    if (r.chute) r.chute.visible = air === 'parachute';
     r.rig.update(dt);
 
     // Muzzle flash.
-    if (e.fired && !downed) {
+    if (e.fired && !downed && !air) {
       r.flashT = FLASH_SECONDS;
       r.flash.material.rotation = Math.random() * Math.PI * 2;
     }

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { formatClock, killFeedLine, newFeedLines, stormStatus } from '../client/src/ui/Hud';
-import { placementText, resultTitle } from '../client/src/ui/ResultsScreen';
+import { formatDamage, formatSurvival, placementText, playAgainMessage, quickPlayFallback, resultTitle } from '../client/src/ui/ResultsScreen';
 import { callsignError, cleanInviteCode, countdownText, describeConfig } from '../client/src/ui/LobbyScreen';
 import { chooseClip, modelYaw } from '../client/src/game/RemotePlayers';
 import { DEFAULT_LOBBY_CONFIG } from '../shared/src/protocol';
@@ -57,6 +57,31 @@ describe('results', () => {
   });
 });
 
+describe('results stats and Play Again', () => {
+  it('formats survival time as m:ss, rounding down', () => {
+    expect(formatSurvival(0)).toBe('0:00');
+    expect(formatSurvival(75.9)).toBe('1:15');
+    expect(formatSurvival(3725)).toBe('62:05');
+    expect(formatSurvival(-5)).toBe('0:00');
+    expect(formatSurvival(NaN)).toBe('0:00');
+  });
+  it('formats damage', () => {
+    expect(formatDamage(0)).toBe('0');
+    expect(formatDamage(87.4)).toBe('87');
+    expect(formatDamage(1234.6)).toBe('1,235');
+    expect(formatDamage(1234567)).toBe('1,234,567');
+    expect(formatDamage(-3)).toBe('0');
+  });
+  it('re-queues the same way', () => {
+    expect(playAgainMessage(null)).toEqual({ t: 'quickPlay', mode: 'solo' });
+    expect(playAgainMessage(null, 'duos')).toEqual({ t: 'quickPlay', mode: 'duos' });
+    expect(playAgainMessage({ kind: 'quickplay', code: 'ABCDEF', mode: 'duos' })).toEqual({ t: 'quickPlay', mode: 'duos' });
+    expect(playAgainMessage({ kind: 'custom', code: 'K7PQ2M', mode: 'duos' })).toEqual({ t: 'joinLobby', code: 'K7PQ2M' });
+    expect(quickPlayFallback({ kind: 'custom', code: 'K7PQ2M', mode: 'duos' })).toEqual({ t: 'quickPlay', mode: 'duos' });
+    expect(quickPlayFallback(null, 'solo')).toEqual({ t: 'quickPlay', mode: 'solo' });
+  });
+});
+
 describe('lobby helpers', () => {
   it('validates callsigns', () => {
     expect(callsignError('Hawk')).toBeNull();
@@ -72,6 +97,7 @@ describe('lobby helpers', () => {
     expect(countdownText(22.3, true)).toBe('Launching in 23s · bots fill empty seats');
     expect(countdownText(5, false)).toBe('Launching in 5s');
     expect(describeConfig(DEFAULT_LOBBY_CONFIG)).toBe('Solo · 25 players · Normal storm · Bots on');
+    expect(describeConfig({ ...DEFAULT_LOBBY_CONFIG, gulag: true })).toBe('Solo · 25 players · Normal storm · Bots on · Gulag');
   });
 });
 

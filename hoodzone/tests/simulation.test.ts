@@ -10,7 +10,7 @@ import type { MatchPlayerSpec } from '../server/src/contracts';
 import { DEFAULT_LOBBY_CONFIG, TICK_RATE, type LobbyConfig, type MatchResult, type Snapshot } from '../shared/src/protocol';
 import { stormDurationSeconds } from '../shared/src/rules';
 
-function runMatch(config: LobbyConfig, botCount: number, seed: number) {
+function runMatch(config: LobbyConfig, botCount: number, seed: number, live = false) {
   let now = 0;
   const clock = { now: () => now };
   const perTeam = config.mode === 'duos' ? 2 : 1;
@@ -20,7 +20,9 @@ function runMatch(config: LobbyConfig, botCount: number, seed: number) {
     players.push({ id: `bot-sim-${String(i).padStart(10, '0')}`, name: `Bot ${i}`, team: 1 + Math.floor(i / perTeam), bot: true });
   }
   const match = new Match({ matchId: `sim-${seed}`, config, players, seed, clock, createBot: createBotBrain });
-  match.disconnect('observer-0000000000000');
+  // live: the observer stays connected and sends idle inputs (rides the plane, is auto-ejected, lands, may visit the Gulag).
+  if (!live) match.disconnect('observer-0000000000000');
+  let seq = 0;
 
   const limitTicks = Math.ceil((stormDurationSeconds(config.stormSpeed) + 120) * TICK_RATE);
   let result: MatchResult | null = null;
@@ -29,6 +31,7 @@ function runMatch(config: LobbyConfig, botCount: number, seed: number) {
   const seen = new Set<string>();
   for (let i = 0; i < limitTicks && !match.finished; i++) {
     now += 1000 / TICK_RATE;
+    if (live) match.pushInputs('observer-0000000000000', [{ seq: ++seq, dt: 1 / TICK_RATE, buttons: 0, yaw: 0, pitch: -0.3, slot: 0, viewTick: match.tick }]);
     const t0 = performance.now();
     const out = match.step();
     const ms = performance.now() - t0;
@@ -71,6 +74,16 @@ describe('headless multi-bot match', () => {
     expect(r.result!.winners.length).toBeGreaterThanOrEqual(1);
     expect(r.result!.winners.length).toBeLessThanOrEqual(2);
     expect(r.result!.winners).not.toContain('observer-0000000000000');
+  }, 180_000);
+
+  it('a Quick Play-style Solo match (plane start, Gulag on) with a connected human finishes', () => {
+    const config: LobbyConfig = { ...DEFAULT_LOBBY_CONFIG, mode: 'solo', maxPlayers: 25, stormSpeed: 'blitz', gulag: true };
+    const r = runMatch(config, 16, 77, true);
+    expect(r.match.finished).toBe(true);
+    expect(r.result).not.toBeNull();
+    expect(r.result!.winners.length).toBe(1);
+    expect(r.result!.survivalSeconds).toBeGreaterThan(0);
+    expect(r.avgStepMs).toBeLessThan(5);
   }, 180_000);
 
   it('the same seed replays to the same winner', () => {

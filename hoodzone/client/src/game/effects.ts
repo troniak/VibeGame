@@ -83,6 +83,21 @@ export class ShotEffects {
     p.sprite.visible = true;
   }
 
+  /** Hide every live tracer and puff (zone change). */
+  clear(): void {
+    for (const t of this.tracers) { t.life = 0; t.line.visible = false; }
+    for (const p of this.puffs) { p.life = 0; p.sprite.visible = false; }
+  }
+
+  /** Remove from the scene and free GPU resources (the shared glow texture stays cached). */
+  dispose(): void {
+    this.root.removeFromParent();
+    for (const t of this.tracers) { t.line.geometry.dispose(); t.mat.dispose(); }
+    for (const p of this.puffs) p.mat.dispose();
+    this.tracers.length = 0;
+    this.puffs.length = 0;
+  }
+
   update(dt: number): void {
     for (const t of this.tracers) {
       if (t.life <= 0) continue;

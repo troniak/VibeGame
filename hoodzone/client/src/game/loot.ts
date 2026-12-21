@@ -278,6 +278,30 @@ export class LootManager {
     this.spawn({ kind: 'weapon', weapon: slot.weapon, rarity: slot.rarity }, x, y, z, slot.ammoInMag);
   }
 
+  /** Show or hide every loot model (hidden while the player is in the Gulag arena). */
+  setVisible(v: boolean): void {
+    this.root.visible = v;
+  }
+
+  get visible(): boolean {
+    return this.root.visible;
+  }
+
+  /** Remove everything from the scene and free the shared ring/beam resources. */
+  dispose(): void {
+    this.root.removeFromParent();
+    this.root.clear();
+    this.items.clear();
+    this.containers.length = 0;
+    this.grid.clear();
+    this.ringGeo.dispose();
+    this.beamGeo.dispose();
+    for (const m of this.ringMats.values()) m.dispose();
+    for (const m of this.beamMats.values()) m.dispose();
+    this.ringMats.clear();
+    this.beamMats.clear();
+  }
+
   // ---------- Per frame ----------
 
   update(dt: number, player: THREE.Vector3): void {

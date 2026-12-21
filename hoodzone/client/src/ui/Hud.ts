@@ -4,6 +4,8 @@ import type { Island } from '../../../shared/src/island';
 import { gridLabel } from '../../../shared/src/map';
 import { AMMO_NAMES, RARITIES } from '../../../shared/src/weapons';
 import { HEALTH, STORM_CIRCLES } from '../../../shared/src/rules';
+import { AUTO_DEPLOY_HEIGHT, PLANE_ALTITUDE } from '../../../shared/src/drop';
+import type { GulagSelf } from '../../../shared/src/protocol';
 import { drawStormOverlay, drawTeammateMarkers, overlayKey, renderIslandCanvas } from './mapImage';
 import { el } from './settings';
 
@@ -60,6 +62,59 @@ export function newFeedLines(prev: readonly string[], next: readonly string[]): 
     else out.push(i);
   }
   return out;
+}
+
+// ---------- Phase 3 helpers (tested in tests/drop-hud.test.ts) ----------
+
+/** Altimeter readout: 312.4 → "312 m", negative → "0 m". */
+export function formatAltitude(m: number): string {
+  return `${Math.max(0, Math.round(Number.isFinite(m) ? m : 0))} m`;
+}
+
+/** Speed readout in m/s, e.g. "22 m/s". */
+export function formatSpeed(v: number): string {
+  return `${Math.max(0, Math.round(Number.isFinite(v) ? v : 0))} m/s`;
+}
+
+export function airPhaseLabel(phase: 'plane' | 'freefall' | 'parachute'): string {
+  return phase === 'plane' ? 'Drop plane' : phase === 'freefall' ? 'Freefall' : 'Parachute';
+}
+
+/** Plane timer line: "Doors open in 0:05", then "Auto-eject in 0:12". */
+export function planeTimerText(doorsIn: number, ejectIn: number): string {
+  return doorsIn > 0 ? `Doors open in ${formatClock(doorsIn)}` : `Auto-eject in ${formatClock(ejectIn)}`;
+}
+
+export interface GulagBanner {
+  /** Small label above the title. */
+  tag: string;
+  title: string;
+  detail: string;
+  /** The big centre number during the countdown, else null. */
+  big: string | null;
+  tone: 'neutral' | 'fight' | 'win' | 'lose';
+}
+
+/** What the Gulag banner shows for a GulagSelf. */
+export function gulagBanner(g: GulagSelf): GulagBanner {
+  const vs = g.opponentName ? `vs ${g.opponentName}` : '';
+  switch (g.state) {
+    case 'queued':
+      return { tag: 'Gulag', title: 'Waiting for an opponent…', detail: g.seconds > 0 ? `About ${formatClock(g.seconds)}` : 'Hang tight', big: null, tone: 'neutral' };
+    case 'countdown':
+      return { tag: 'Gulag', title: vs ? `1v1 ${vs}` : '1v1', detail: 'Win to get back in the match', big: String(Math.max(1, Math.ceil(g.seconds))), tone: 'fight' };
+    case 'fighting':
+      return { tag: 'Gulag', title: vs ? `Fight ${vs}` : 'Fight!', detail: formatClock(g.seconds), big: null, tone: 'fight' };
+    case 'won':
+      return { tag: 'Gulag', title: 'You won the Gulag', detail: 'Redeploying…', big: null, tone: 'win' };
+    case 'lost':
+      return { tag: 'Gulag', title: 'Eliminated', detail: 'Better luck next drop', big: null, tone: 'lose' };
+  }
+}
+
+/** HUD chip for online matches with the Gulag on. */
+export function gulagOpenText(open: boolean): string {
+  return open ? 'Gulag open until Circle 3' : 'Gulag closed';
 }
 
 /** Caches the last value so the DOM is touched only on change. */
@@ -182,6 +237,28 @@ export class Hud implements HudApi {
   private readonly specShown: Cell<boolean>;
   private readonly specName: Cell<string>;
 
+  // ---- Phase 3
+  private readonly airShown: Cell<boolean>;
+  private readonly airPhase: Cell<string>;
+  private readonly airAlt: Cell<string>;
+  private readonly airSpeed: Cell<string>;
+  private readonly airFall: Cell<string>;
+  private readonly airTimer: Cell<string>;
+  private readonly airTimerShown: Cell<boolean>;
+  private readonly airBar: Cell<string>;
+  private readonly airLow: Cell<boolean>;
+  private readonly gulagShown: Cell<boolean>;
+  private readonly gulagTag: Cell<string>;
+  private readonly gulagTitle: Cell<string>;
+  private readonly gulagDetail: Cell<string>;
+  private readonly gulagTone: Cell<string>;
+  private readonly gulagBig: Cell<string>;
+  private readonly gulagBigShown: Cell<boolean>;
+  private readonly gulagChipShown: Cell<boolean>;
+  private readonly gulagChip: Cell<string>;
+  private readonly gulagChipOpen: Cell<boolean>;
+  private readonly inGulag: Cell<boolean>;
+
   private fovDeg = 80;
   private readonly onResize = () => this.layout();
 
@@ -253,6 +330,15 @@ export class Hud implements HudApi {
     this.stormTimer = text(spTimer);
     this.stormIn = cls(sp, 'is-in');
     this.stormClosing = cls(sp, 'is-closing');
+    // Gulag open / closed chip under the storm panel.
+    const chip = el('div', 'hz-panel hz-gulag-chip');
+    const chipText = el('span', '', '');
+    chip.append(el('i', 'hz-gulag-chip-icon'), chipText);
+    mm.append(chip);
+    this.gulagChipShown = shown(chip);
+    this.gulagChipShown.set(false);
+    this.gulagChip = text(chipText);
+    this.gulagChipOpen = cls(chip, 'is-open');
     this.mmGrid = text(gridEl);
     this.mmPoi = text(poiEl);
     this.mmCtx = setupCanvas(this.mmCanvas, this.mmSize, this.mmSize);
@@ -411,6 +497,64 @@ export class Hud implements HudApi {
     this.downedLabel = text(revLabel);
     this.el.append(dn);
 
+    // ---- air panel (right side): phase, altimeter bar, speeds, plane timer
+    const airP = el('div', 'hz-panel hz-air');
+    const airPhase = el('div', 'hz-air-phase', '');
+    const airAlt = el('div', 'hz-air-alt', '0 m');
+    const airBarEl = el('div', 'hz-air-bar');
+    const airFill = el('div', 'hz-air-fill');
+    const airMark = el('div', 'hz-air-mark');
+    airMark.style.setProperty('--v', String(Math.min(1, AUTO_DEPLOY_HEIGHT / PLANE_ALTITUDE)));
+    airMark.title = 'Auto-deploy';
+    airBarEl.append(airFill, airMark);
+    const airRows = el('div', 'hz-air-rows');
+    const row = (label: string) => {
+      const r = el('div', 'hz-air-row');
+      const v = el('b', '', '0');
+      r.append(el('span', '', label), v);
+      airRows.append(r);
+      return v;
+    };
+    const airSpeed = row('Speed');
+    const airFall = row('Fall');
+    const airTimer = el('div', 'hz-air-timer', '');
+    airP.append(airPhase, airAlt, airBarEl, airRows, airTimer);
+    this.airShown = shown(airP);
+    this.airShown.set(false);
+    this.airPhase = text(airPhase);
+    this.airAlt = text(airAlt);
+    this.airSpeed = text(airSpeed);
+    this.airFall = text(airFall);
+    this.airTimer = text(airTimer);
+    this.airTimerShown = shown(airTimer);
+    this.airBar = style(airFill, '--v');
+    this.airLow = cls(airP, 'is-low');
+    this.el.append(airP);
+
+    // ---- Gulag banner (top centre) and countdown number
+    const gb = el('div', 'hz-gulag');
+    const gTag = el('span', 'hz-gulag-tag', 'Gulag');
+    const gTitle = el('div', 'hz-gulag-title', '');
+    const gDetail = el('div', 'hz-gulag-detail', '');
+    gb.append(gTag, gTitle, gDetail);
+    this.gulagShown = shown(gb);
+    this.gulagShown.set(false);
+    this.gulagTag = text(gTag);
+    this.gulagTitle = text(gTitle);
+    this.gulagDetail = text(gDetail);
+    this.gulagTone = new Cell<string>(v => { gb.dataset.tone = v; });
+    const gBig = el('div', 'hz-gulag-big', '');
+    this.gulagBig = new Cell<string>(v => {
+      gBig.textContent = v;
+      gBig.classList.remove('is-pop');
+      void gBig.offsetWidth;
+      gBig.classList.add('is-pop');
+    });
+    this.gulagBigShown = shown(gBig);
+    this.gulagBigShown.set(false);
+    this.inGulag = cls(this.el, 'is-gulag');
+    this.el.append(gb, gBig);
+
     // ---- spectating banner
     const spec = el('div', 'hz-spectate');
     const specName = el('b', 'hz-spectate-name', '');
@@ -510,8 +654,55 @@ export class Hud implements HudApi {
     if (s.prompt) this.prompt.set(s.prompt);
 
     this.updatePhase2(s);
+    this.updatePhase3(s);
     this.drawCompass(s);
-    this.drawMinimap(s);
+    if (s.zone !== 'gulag') this.drawMinimap(s);
+  }
+
+  /** Air panel, Gulag banner / countdown and the Gulag open chip. All hidden when the fields are undefined. */
+  private updatePhase3(s: HudState): void {
+    const air = s.air ?? null;
+    this.airShown.set(!!air);
+    if (air) {
+      this.airPhase.set(airPhaseLabel(air.phase));
+      this.airAlt.set(formatAltitude(air.altitude));
+      this.airSpeed.set(formatSpeed(air.speed));
+      this.airFall.set(formatSpeed(air.fallSpeed));
+      this.airBar.set(Math.max(0, Math.min(1, air.altitude / PLANE_ALTITUDE)).toFixed(3));
+      this.airLow.set(air.phase === 'freefall' && air.altitude <= AUTO_DEPLOY_HEIGHT * 1.4);
+      const plane = air.phase === 'plane';
+      this.airTimerShown.set(plane);
+      if (plane) this.airTimer.set(planeTimerText(air.doorsIn, air.ejectIn));
+    }
+    // The crosshair means nothing in the air.
+    this.crosshair.hidden = !!air;
+
+    const inGulag = s.zone === 'gulag';
+    this.inGulag.set(inGulag);
+    if (inGulag) {
+      this.mmGrid.set('Gulag');
+      this.mmPoi.set('1v1 arena');
+    }
+    const g = s.gulag ?? null;
+    this.gulagShown.set(!!g);
+    if (g) {
+      const b = gulagBanner(g);
+      this.gulagTag.set(b.tag);
+      this.gulagTitle.set(b.title);
+      this.gulagDetail.set(b.detail);
+      this.gulagTone.set(b.tone);
+      this.gulagBigShown.set(b.big !== null);
+      if (b.big !== null) this.gulagBig.set(b.big);
+    } else {
+      this.gulagBigShown.set(false);
+    }
+
+    const open = s.gulagOpen;
+    this.gulagChipShown.set(open !== undefined && !inGulag);
+    if (open !== undefined) {
+      this.gulagChip.set(gulagOpenText(open));
+      this.gulagChipOpen.set(open);
+    }
   }
 
   /** Storm panel, counters, kill feed, squad, DBNO and spectating. All hidden when the fields are undefined. */

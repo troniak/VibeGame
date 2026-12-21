@@ -1,10 +1,12 @@
-/** End-of-match screen: placement, kills, the winning squad, and the way back. */
-import type { MatchResult, Mode } from '../../../shared/src/protocol';
+/** End-of-match screen: placement, kills, damage, survival time, the winning squad, Play Again / Return to Lobby. */
+import type { ClientMessage, LobbyView, MatchResult, Mode } from '../../../shared/src/protocol';
 import { el } from './settings';
 
 export interface ResultsOptions {
+  /** Queue again the same way (Quick Play of the same mode, or the same custom lobby when it still exists). */
+  onPlayAgain(): void;
+  /** Back to the lobby screen. */
   onLobby(): void;
-  onPractice(): void;
   /** Teams (squads in Duos, players in Solo) that started the match, for "#3 of 12 teams". */
   teams?: number;
   mode?: Mode;
@@ -18,6 +20,36 @@ export function placementText(placement: number, teams?: number, mode?: Mode): s
   if (!teams || teams < p) return `#${p}`;
   const unit = mode === 'solo' ? (teams === 1 ? 'player' : 'players') : (teams === 1 ? 'team' : 'teams');
   return `#${p} of ${teams} ${unit}`;
+}
+
+/** Survival time as m:ss (whole seconds, rounded down): 0 → "0:00", 75.9 → "1:15", 3725 → "62:05". */
+export function formatSurvival(seconds: number): string {
+  const t = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
+  const m = Math.floor(t / 60), sec = t % 60;
+  return `${m}:${sec < 10 ? '0' : ''}${sec}`;
+}
+
+/** Damage dealt, rounded, with thousands separators: 1234.6 → "1,235". */
+export function formatDamage(amount: number): string {
+  const n = Number.isFinite(amount) ? Math.max(0, Math.round(amount)) : 0;
+  return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+/** What the last lobby looked like before the match launched (for Play Again). */
+export interface LastLobby { kind: LobbyView['kind']; code: string; mode: Mode }
+
+/**
+ * The message Play Again sends: Quick Play again in the same mode, or rejoin a custom lobby by its code
+ * (the caller falls back to quickPlayFallback() if the code no longer works).
+ */
+export function playAgainMessage(last: LastLobby | null, fallbackMode: Mode = 'solo'): Extract<ClientMessage, { t: 'quickPlay' | 'joinLobby' }> {
+  if (last && last.kind === 'custom' && last.code) return { t: 'joinLobby', code: last.code };
+  return { t: 'quickPlay', mode: last?.mode ?? fallbackMode };
+}
+
+/** Quick Play in the mode of the lobby that could not be rejoined. */
+export function quickPlayFallback(last: LastLobby | null, fallbackMode: Mode = 'solo'): Extract<ClientMessage, { t: 'quickPlay' }> {
+  return { t: 'quickPlay', mode: last?.mode ?? fallbackMode };
 }
 
 /** Headline for a placement. */
@@ -65,8 +97,10 @@ export class ResultsScreen {
       box.append(el('span', 'hz-stat-value', v), el('span', 'hz-stat-label', label));
       stats.append(box);
     };
-    stat(String(result.kills), result.kills === 1 ? 'Kill' : 'Kills');
     stat(`#${Math.max(1, Math.round(result.placement))}`, 'Place');
+    stat(String(result.kills), result.kills === 1 ? 'Kill' : 'Kills');
+    stat(formatDamage(result.damageDealt ?? 0), 'Damage');
+    stat(formatSurvival(result.survivalSeconds ?? 0), 'Survived');
     c.append(stats);
 
     const names = result.winnerNames.length ? result.winnerNames : [];
@@ -83,17 +117,19 @@ export class ResultsScreen {
     c.append(winners);
 
     const actions = el('div', 'hz-results-actions');
-    const lobby = el('button', 'hz-btn hz-btn-primary', 'Back to lobby');
+    const again = el('button', 'hz-btn hz-btn-primary', 'Play again');
+    again.type = 'button';
+    again.id = 'hz-play-again';
+    again.addEventListener('click', () => { this.hide(); opts.onPlayAgain(); });
+    const lobby = el('button', 'hz-btn', 'Return to lobby');
     lobby.type = 'button';
+    lobby.id = 'hz-return-lobby';
     lobby.addEventListener('click', () => { this.hide(); opts.onLobby(); });
-    const practice = el('button', 'hz-btn', 'Practice');
-    practice.type = 'button';
-    practice.addEventListener('click', () => { this.hide(); opts.onPractice(); });
-    actions.append(lobby, practice);
+    actions.append(again, lobby);
     c.append(actions);
 
     this.el.hidden = false;
-    lobby.focus();
+    again.focus();
   }
 
   hide(): void {

@@ -6,6 +6,7 @@
  * A faithful port of client/src/game/player.ts. Position is the feet.
  * Yaw: 0 = facing north (-z), increasing clockwise toward east (+x). Pitch: + looks up.
  */
+import { stepAir } from './drop';
 import type { Building, Island } from './island';
 import { BTN, DOWNED_SPEED_SCALE } from './protocol';
 import type { MoveOptions, MoveState, PlayerInput, Vec3 } from './protocol';
@@ -62,7 +63,8 @@ export function fallDamage(drop: number, safe = 8, perMetre = 6): number {
   return drop <= safe ? 0 : Math.round((drop - safe) * perMetre);
 }
 
-function pushCircleOutOfRect(
+/** Push a circle (cx, cz, r) out of an axis-aligned rectangle; null when they do not overlap. */
+export function pushCircleOutOfRect(
   cx: number, cz: number, r: number,
   minX: number, minZ: number, maxX: number, maxZ: number,
 ): { x: number; z: number } | null {
@@ -100,6 +102,7 @@ export function createMoveState(island: Island, x: number, z: number, yaw = 0): 
     airTime: 0,
     peakY: y,
     vault: null,
+    air: null,
   };
 }
 
@@ -114,6 +117,12 @@ export function isDownedScale(speedScale: number): boolean {
 
 /** Advance one input. Mutates `s`. Returns HP lost to a hard landing this step. */
 export function stepMove(island: Island, s: MoveState, input: PlayerInput, opts: MoveOptions): { fallDamage: number } {
+  // Phase 3: aboard the plane the match places the player; in the air drop.ts owns the physics.
+  if (s.air === 'plane') return { fallDamage: 0 };
+  if (s.air === 'freefall' || s.air === 'parachute') {
+    stepAir(island, s, input);
+    return { fallDamage: 0 };
+  }
   const dt = clamp(Number.isFinite(input.dt) ? input.dt : 0, 0, MAX_STEP_DT);
   const btn = input.buttons | 0;
   const held = (b: number) => (btn & b) !== 0;

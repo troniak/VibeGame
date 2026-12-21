@@ -8,6 +8,7 @@ export interface StartScreenOptions {
 
 const QUICK_CONTROLS: [string, string][] = [
   ['W A S D', 'Move'],
+  ['Space', 'Jump · parachute'],
   ['LMB / RMB', 'Fire / aim'],
   ['Shift', 'Sprint'],
   ['F', 'Loot'],

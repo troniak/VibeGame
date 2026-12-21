@@ -15,7 +15,7 @@ import { MapOverlay } from './ui/MapOverlay';
 import { SettingsMenu, loadSettings } from './ui/settings';
 import { StartScreen } from './ui/StartScreen';
 import { LobbyScreen } from './ui/LobbyScreen';
-import { ResultsScreen } from './ui/ResultsScreen';
+import { playAgainMessage, quickPlayFallback, ResultsScreen, type LastLobby } from './ui/ResultsScreen';
 import { NetGameSession } from './game/NetGameSession';
 import { NetClient } from './net/NetClient';
 import { loadIdentity, saveCallsign } from './net/identity';
@@ -116,11 +116,15 @@ async function boot() {
   // Browsers start audio suspended until a user gesture.
   for (const ev of ['pointerdown', 'keydown'] as const) window.addEventListener(ev, () => audio.unlock(), { capture: true });
 
-  // Practice (Phase 1, offline) is created on demand; online matches use NetGameSession.
-  // Neither cleans its loot out of the scene, so after a match "back to lobby" reloads the page.
+  // Practice (Phase 1, offline) is created on demand and only left by reloading the page; online matches use
+  // NetGameSession, which is disposed after the match so Play Again / Return to Lobby need no reload.
   let session: GameSessionApi | null = null;
   let netSession: NetGameSession | null = null;
   let currentStart: MatchStart | null = null;
+  /** The lobby we were in when the last match launched (Play Again re-queues the same way). */
+  let lastLobby: LastLobby | null = null;
+  /** Play Again tried to rejoin a custom lobby: if that fails, fall back to Quick Play. */
+  let pendingRejoin = false;
 
   let state: State = 'start';
   const map = new MapOverlay(uiRoot, island, (x, z) => session?.togglePing(x, z));
@@ -178,10 +182,25 @@ async function boot() {
     net = n;
     n.onStatus(st => lobby.setStatus(st, st === 'offline' ? 'Game server unreachable. Practice still works.' : undefined));
     n.on('welcome', m => lobby.setIdentity(m.name));
-    n.on('lobby', m => { inLobby = true; lobby.setLobby(m.lobby, identity.id); });
+    n.on('lobby', m => {
+      inLobby = true;
+      pendingRejoin = false;
+      lastLobby = { kind: m.lobby.kind, code: m.lobby.code, mode: m.lobby.config.mode };
+      lobby.setLobby(m.lobby, identity.id);
+    });
     n.on('lobbyLeft', () => { inLobby = false; lobby.setLobby(null, identity.id); });
     n.on('lobbyList', m => lobby.setLobbyList(m.lobbies));
-    n.on('error', m => (netSession ? hud.toast(m.message) : lobby.showError(m.message)));
+    n.on('error', m => {
+      if (pendingRejoin && (m.code === 'not-found' || m.code === 'full')) {
+        // The custom lobby is gone (or full): queue Quick Play in the same mode instead.
+        pendingRejoin = false;
+        n.send(quickPlayFallback(lastLobby));
+        return;
+      }
+      pendingRejoin = false;
+      if (netSession) hud.toast(m.message);
+      else lobby.showError(m.message);
+    });
     n.on('matchStart', m => startOnline(m.start));
     n.on('matchEnd', m => endOnline(m.result));
     lobby.setStatus('connecting');
@@ -205,7 +224,9 @@ async function boot() {
     if (!sameIsland) console.warn('Server island differs from the local one', m.island, island.config);
     currentStart = m;
     inLobby = false;
-    netSession = new NetGameSession({ scene, camera, island, loot, assets, input, settings, events, net, start: m });
+    pendingRejoin = false;
+    lobby.setLobby(null, identity.id);
+    netSession = new NetGameSession({ scene, camera, island, loot, assets, input, settings, events, net, start: m, world });
     session = netSession;
     lobby.hide();
     results.hide();
@@ -221,9 +242,47 @@ async function boot() {
     input.exitLock();
     menu.close();
     map.close();
+    audio.silence();
+    audio.play({ kind: 'ui', ui: result.placement <= 1 ? 'victory' : 'defeat' });
     const teams = m ? new Set(m.players.map(p => p.team)).size : undefined;
     const selfName = m?.players.find(p => p.id === m.selfId)?.name;
-    results.show(result, { onLobby: () => location.reload(), onPractice: () => location.reload(), teams, mode: m?.config.mode, selfName });
+    results.show(result, { onPlayAgain: playAgain, onLobby: returnToLobby, teams, mode: m?.config.mode, selfName });
+  }
+
+  /** Tear down the online session (scene objects, HUD) and leave its match on the server. */
+  function endSession(): void {
+    if (netSession) {
+      netSession.dispose();
+      if (session === netSession) session = null;
+      netSession = null;
+      net?.send({ t: 'leaveMatch' });
+    }
+    currentStart = null;
+    state = 'start';
+    input.clear();
+    input.exitLock();
+    menu.close();
+    map.close();
+    start.hide();
+    results.hide();
+    hud.setVisible(false);
+    audio.silence();
+  }
+
+  function returnToLobby(): void {
+    endSession();
+    lobby.show();
+    if (!net) connectNet();
+  }
+
+  function playAgain(): void {
+    const mode = currentStart?.config.mode ?? 'solo';
+    endSession();
+    lobby.show();
+    if (!net) { connectNet(); return; }
+    const msg = playAgainMessage(lastLobby, mode);
+    pendingRejoin = msg.t === 'joinLobby';
+    net.send(msg);
   }
 
   function resume() {
@@ -244,6 +303,8 @@ async function boot() {
   }
 
   function openMap() {
+    // The island map means nothing inside the Gulag arena.
+    if (session?.hudState().zone === 'gulag') return;
     state = 'map';
     input.clear();
     if (!session) return;

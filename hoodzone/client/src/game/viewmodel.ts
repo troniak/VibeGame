@@ -143,6 +143,13 @@ export class ViewModel {
 
   get raising(): boolean { return this.raiseT < 1; }
 
+  /** Detach from the camera (session teardown). */
+  dispose(): void {
+    this.setWeapon(null);
+    this.holder.removeFromParent();
+    this.flashLight.dispose();
+  }
+
   update(dt: number, f: ViewModelFrame): void {
     this.raiseT = Math.min(1, this.raiseT + dt / RAISE_TIME);
     this.kickT = damp(this.kickT, 0, 14, dt);

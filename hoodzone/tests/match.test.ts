@@ -34,6 +34,18 @@ const wanderBot = (id: string, seed: number): BotBrain => {
   };
 };
 
+/** Phase 3 matches start aboard the plane; these Phase 2 tests stage ground fights, so land everyone at once. */
+function landEveryone(match: Match, ids: string[]) {
+  const island = match.island;
+  const spots: { x: number; z: number }[] = [];
+  for (let x = -400; x <= 400 && spots.length < ids.length; x += 37) {
+    for (let z = -400; z <= 400 && spots.length < ids.length; z += 41) {
+      if (clear(island, x, z) && spots.every(s => Math.hypot(s.x - x, s.z - z) > 60)) spots.push({ x, z });
+    }
+  }
+  ids.forEach((id, i) => teleport(match, id, spots[i % spots.length].x, spots[i % spots.length].z));
+}
+
 function makeMatch(opts: { players: MatchPlayerSpec[]; config?: Partial<LobbyConfig>; seed?: number; bot?: (id: string, seed: number) => BotBrain }) {
   let now = 0;
   const match = new Match({
@@ -44,6 +56,7 @@ function makeMatch(opts: { players: MatchPlayerSpec[]; config?: Partial<LobbyCon
     clock: { now: () => now },
     createBot: opts.bot ?? idleBot,
   });
+  landEveryone(match, opts.players.map(p => p.id));
   const snaps = new Map<string, Snapshot[]>();
   const step = () => {
     now += 1000 / TICK_RATE;
@@ -288,7 +301,8 @@ describe('Match', () => {
       if (victim !== 'b') { expect(out.results).toBeNull(); teleport(m.match, victim, s.x + 50, s.z + 50); }
       else {
         const res = new Map(out.results!.map(r => [r.playerId, r.result]));
-        expect(res.get('a')).toEqual({ placement: 1, kills: 3, winners: ['a'], winnerNames: ['A'] });
+        expect(res.get('a')).toMatchObject({ placement: 1, kills: 3, winners: ['a'], winnerNames: ['A'] });
+        expect(res.get('a')!.damageDealt).toBeGreaterThan(0);
         expect(res.get('b')!.placement).toBe(2);
         expect(res.get('c')!.placement).toBe(4);
         expect(res.has('bot')).toBe(false);

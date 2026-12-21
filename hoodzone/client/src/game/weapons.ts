@@ -349,6 +349,7 @@ export class WeaponSystem {
     this.channel = null;
     this.reloadTotal = def.reloadSeconds;
     this.reloadLeft = def.reloadSeconds;
+    this.o.events.onSound({ kind: 'reload', weapon: slot.weapon });
     return true;
   }
 
@@ -376,11 +377,13 @@ export class WeaponSystem {
       // Keep plating while the key is held and there is room and stock.
       const held = input.down('KeyX') || input.down('Digit4');
       this.channel = null;
+      this.o.events.onSound({ kind: 'plate' });
       if (held && inv.plates > 0 && inv.armor < MAX_ARMOR) this.beginChannel('plate');
     } else {
       inv.medkits--;
       inv.hp = HEALTH.maxHp;
       this.channel = null;
+      this.o.events.onSound({ kind: 'medkit' });
     }
   }
 
@@ -399,6 +402,7 @@ export class WeaponSystem {
     slot.ammoInMag--;
     this.cooldown = fireIntervalSeconds(def);
     this.lastShot = 0;
+    events.onSound({ kind: 'fire', weapon: slot.weapon, local: true });
 
     const cone = this.spread(player) * DEG;
     camera.updateMatrixWorld(true);

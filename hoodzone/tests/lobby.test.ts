@@ -50,7 +50,7 @@ describe('quick play', () => {
     const v = lm.quickPlay(guest(1), 'solo');
     expect(v.kind).toBe('quickplay');
     expect(v.countdown).toBe(QUICK_PLAY_COUNTDOWN);
-    expect(v.config).toMatchObject({ maxPlayers: QUICK_PLAY_SIZE, bots: true, stormSpeed: 'normal', gulag: false, visibility: 'public' });
+    expect(v.config).toMatchObject({ maxPlayers: QUICK_PLAY_SIZE, bots: true, stormSpeed: 'normal', gulag: true, visibility: 'public' });
     expect(v.members[0].host).toBe(false);
     const again = lm.quickPlay(guest(2), 'solo');
     expect(again.id).toBe(v.id);

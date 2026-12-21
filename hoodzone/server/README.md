@@ -1,6 +1,6 @@
 # HoodZone server
 
-The authoritative Phase 2 server for Kestrel Isle matches: JSON over WebSocket, one Node process, no database.
+The authoritative server for Kestrel Isle matches (Phase 2 multiplayer, Phase 3 plane drop and Gulag): JSON over WebSocket, one Node process, no database.
 The server runs the simulation. Clients send inputs and render the snapshots they get back.
 
 ## Run it
@@ -39,11 +39,29 @@ shared/src/protocol.ts        wire types shared with the client
    `startLobby` and `leaveLobby`. After every change, each member receives the current `lobby` view. A player who leaves
    gets `lobbyLeft`. Lobby errors arrive as `error {code}`, with the codes `not-found`, `full`, `not-host`, `in-match` and `not-in-lobby`.
    Quick Play launches after `QUICK_PLAY_COUNTDOWN` seconds and fills the empty seats with bots. A custom lobby launches when the host sends `startLobby`.
-3. On launch the server creates a `Match` with the humans, the bots and a random seed. It then sends each human `matchStart`.
+3. On launch the server creates a `Match` with the humans, the bots and a random seed. It then sends each human `matchStart`,
+   which includes the plane route (`plane`).
 4. In a match the client sends `input {inputs: PlayerInput[]}` batches of 30 or fewer. One loop at `TICK_RATE` (30 Hz)
    steps every match and sends each human a `snapshot`. When the match ends, every human gets `matchEnd`, and the
    match is dropped 5 s later. `leaveMatch` or closing the socket marks the player as disconnected in the match.
+   After `matchEnd` the client may send `quickPlay` or `joinLobby` straight away (Play Again): a finished match no longer
+   counts as `in-match`.
 5. `ping {at}` can be sent at any time. The reply is `pong {at, time}`, where `time` is the server clock, for RTT and clock offset.
+
+## Match flow (Phase 3)
+
+1. Everyone starts aboard the plane (`MoveState.air = 'plane'`, `Snapshot.planeT` = route seconds). Riders can't be seen,
+   hit or hurt by the storm. Space after `plane.doorsOpen` ejects; everyone left aboard is ejected at `plane.ejectAt`.
+2. Freefall and parachute run in the shared `stepAir` (client prediction replays the same inputs). Space opens the chute
+   after at least 0.4 s of freefall; it opens by itself 90 m above the ground. Nobody airborne can fire, reload, heal or loot.
+   If a connected player's inputs stop arriving mid-air for more than 0.25 s, the server keeps them falling on idle inputs.
+3. With `config.gulag`, a human's first full elimination while the Gulag is open queues them (`SelfSnap.zone = 'gulag'`).
+   Two queued humans fight each other; a lone one gets a stand-in bot (`gulag-bot-<n>`) after 8 s. Each round is its
+   own space: 3 s countdown, 60 s fight (timeout: more hp + armor wins), 3 s result. The winner redeploys by parachute
+   inside the safe circle. The Gulag closes (`Snapshot.gulagOpen = false`) when Circle 3 starts shrinking; anyone still
+   queued is out.
+4. The match ends when at most one team is still up on the island. `MatchResult` has placement, kills, winners,
+   `damageDealt` and `survivalSeconds`.
 
 ## Safety
 

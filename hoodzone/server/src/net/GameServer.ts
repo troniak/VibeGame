@@ -311,10 +311,13 @@ export class GameServer {
   }
 
   private inMatch(conn: Connection): boolean {
-    if (conn.matchId && this.matches.has(conn.matchId)) {
+    const live = conn.matchId ? this.matches.get(conn.matchId) : undefined;
+    if (live && !live.match.finished) {
       conn.error('in-match', 'Leave your current match first.');
       return true;
     }
+    // A finished match (still lingering) doesn't block Play Again: detach from it.
+    if (live && conn.id !== null) live.humans.delete(conn.id);
     conn.matchId = null;
     return false;
   }
