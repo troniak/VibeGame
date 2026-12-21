@@ -1,0 +1,17 @@
+# One process must own all sockets in a match. Keep scaling at one instance.
+services:
+  - type: web
+    name: vibegame-hoodzone
+    runtime: node
+    rootDir: hoodzone
+    plan: free
+    numInstances: 1
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    envVars:
+      - key: NODE_VERSION
+        value: '24'
+      - key: TRUST_PROXY
+        value: '1'

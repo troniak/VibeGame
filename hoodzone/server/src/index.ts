@@ -7,6 +7,9 @@
  */
 import { DEFAULT_PORT } from '../../shared/src/protocol';
 import { GameServer } from './net/GameServer';
+import http from 'node:http';
+import { fileURLToPath } from 'node:url';
+import { staticGame } from './web';
 
 const raw = process.env.PORT;
 const port = raw !== undefined && raw !== '' ? Number(raw) : DEFAULT_PORT;
@@ -27,7 +30,12 @@ function envNumber(name: string, integer = true): number | undefined {
   return n;
 }
 
+// npm start serves the Vite build and /ws together behind the host's HTTPS proxy.
+// Development keeps the existing Vite + game-server setup.
+const web = process.env.SERVE_CLIENT === '1'
+  ? http.createServer(staticGame(fileURLToPath(new URL('../../dist/', import.meta.url)))) : undefined;
 const server = new GameServer({
+  server: web,
   port,
   helloTimeoutMs: envNumber('HELLO_TIMEOUT_MS'),
   maxConnections: envNumber('MAX_CONNECTIONS'),
@@ -56,6 +64,10 @@ async function shutdown(signal: string): Promise<void> {
   force.unref();
   try {
     await server.stop();
+    if (web?.listening) {
+      web.closeAllConnections();
+      await new Promise<void>(resolve => web.close(() => resolve()));
+    }
   } finally {
     process.exit(0);
   }

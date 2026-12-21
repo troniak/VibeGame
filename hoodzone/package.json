@@ -5,6 +5,7 @@
   "description": "HoodZone: an original browser 3D battle royale. Phase 1: single-player vertical slice.",
   "type": "module",
   "scripts": {
+    "start": "SERVE_CLIENT=1 tsx server/src/index.ts",
     "dev": "vite --config client/vite.config.ts",
     "build": "tsc --noEmit && vite build --config client/vite.config.ts",
     "preview": "vite preview --config client/vite.config.ts",
