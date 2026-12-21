@@ -64,17 +64,22 @@ const world=new Map(),base=new Map(),edits=new Map();
 const key=(x,y,z)=>`${x},${y},${z}`;
 const at=(x,y,z)=>world.get(key(Math.floor(x),Math.floor(y),Math.floor(z)));
 const STORAGE_KEY='vibegame.sky-lobby.v1';
-let mesh=gl.createBuffer(),meshCount=0,dirty=true,saveTimer;
-function put(x,y,z,id,protectedBlock=false){world.set(key(x,y,z),{x,y,z,id,protected:protectedBlock});dirty=true;}
-function generate(){world.clear();base.clear();for(const [k,b] of VibeWorld.createWorld()){world.set(k,b);base.set(k,{...b});}dirty=true;}
+const CHUNK=12,chunks=new Map(),dirtyChunks=new Set();
+let meshCount=0,saveTimer,overlayKeys=new Set();
+const chunkKey=(x,z)=>`${Math.floor(x/CHUNK)},${Math.floor(z/CHUNK)}`;
+function chunkAt(x,z){const k=chunkKey(x,z);let c=chunks.get(k);if(!c){c={cells:new Map(),buffer:gl.createBuffer(),count:0,x:Math.floor(x/CHUNK)*CHUNK,z:Math.floor(z/CHUNK)*CHUNK,minY:0,maxY:1};chunks.set(k,c);}return c;}
+function touchCell(x,z){for(const [a,b]of [[x,z],[x-1,z],[x+1,z],[x,z-1],[x,z+1]])dirtyChunks.add(chunkKey(a,b));}
+function put(x,y,z,id,protectedBlock=false){const k=key(x,y,z),old=world.get(k);if(old?.id===id&&old.protected===protectedBlock)return;const b={x,y,z,id,protected:protectedBlock};world.set(k,b);chunkAt(x,z).cells.set(k,b);touchCell(x,z);}
+function removeBlock(k){const b=world.get(k);if(!b)return;world.delete(k);chunks.get(chunkKey(b.x,b.z))?.cells.delete(k);touchCell(b.x,b.z);}
+function generate(){for(const c of chunks.values())gl.deleteBuffer(c.buffer);chunks.clear();dirtyChunks.clear();meshCount=0;overlayKeys.clear();world.clear();base.clear();for(const [k,b]of VibeWorld.createWorld()){world.set(k,b);base.set(k,{...b});chunkAt(b.x,b.z).cells.set(k,b);dirtyChunks.add(chunkKey(b.x,b.z));}}
 function setEdit(x,y,z,id){
  if(![x,y,z].every(Number.isInteger)||Math.abs(x)>VibeWorld.LIMIT||Math.abs(z)>VibeWorld.LIMIT||y<1||y>32)return false;
  const k=key(x,y,z),old=world.get(k);if(old?.protected||VibeWorld.reserved(x,y,z))return false;
  if(online.session&&!online.connected){toast('Reconnecting — building will resume when connected.');return false;}
  if(!edits.has(k)&&edits.size>=4000){toast('Build limit reached. Mine a few of your blocks first.');return false;}
- if(id===null)world.delete(k);else if(BLOCKS[id])put(x,y,z,id);else return false;
+ if(id===null)removeBlock(k);else if(BLOCKS[id])put(x,y,z,id);else return false;
  if((base.get(k)?.id??null)===id)edits.delete(k);else edits.set(k,id);
- dirty=true;if(online.session)queueEdit(x,y,z,id);else{clearTimeout(saveTimer);saveTimer=setTimeout(save,300);}return true;
+ overlayKeys.add(k);if(online.session)queueEdit(x,y,z,id);else{clearTimeout(saveTimer);saveTimer=setTimeout(save,300);}return true;
 }
 function save(){if(online.session)return;try{localStorage.setItem(STORAGE_KEY,JSON.stringify([...edits]));}catch{toast('Storage is full or unavailable. This session still works, but builds cannot save.');}}
 function load(){
@@ -83,18 +88,34 @@ function load(){
    if(!Array.isArray(entry)||entry.length!==2||typeof entry[0]!=='string')continue;
    const [k,id]=entry,p=k.split(',').map(Number);
    if(p.length!==3||!p.every(Number.isInteger)||Math.abs(p[0])>VibeWorld.LIMIT||Math.abs(p[2])>VibeWorld.LIMIT||p[1]<1||p[1]>32||world.get(k)?.protected||(id!==null&&!BLOCKS[id]))continue;
-   if(id===null)world.delete(k);else put(...p,id);edits.set(k,id);
+   if(id===null)removeBlock(k);else put(...p,id);edits.set(k,id);overlayKeys.add(k);
   }
  }catch{/* Corrupt or blocked storage starts a clean, playable lobby. */}
 }
 function rebuild(){
- const vertices=[];
- for(const b of world.values())for(const f of FACES){
-  if(at(b.x+f.d[0],b.y+f.d[1],b.z+f.d[2]))continue;
-  const mat=BLOCKS[b.id];const tile=f.d[1]===1?(mat.top??mat.tile):f.d[1]===-1?(mat.bottom??mat.tile):mat.tile;
-  faceVertices(vertices,b.x,b.y,b.z,f,tile);
+ for(const k of dirtyChunks){
+  const c=chunks.get(k);if(!c)continue;meshCount-=c.count;
+  if(!c.cells.size){gl.deleteBuffer(c.buffer);chunks.delete(k);continue;}
+  const vertices=[];c.minY=Infinity;c.maxY=-Infinity;
+  for(const b of c.cells.values()){
+   c.minY=Math.min(c.minY,b.y);c.maxY=Math.max(c.maxY,b.y+1);
+   for(const f of FACES){
+    if(at(b.x+f.d[0],b.y+f.d[1],b.z+f.d[2]))continue;
+    const mat=BLOCKS[b.id],tile=f.d[1]===1?(mat.top??mat.tile):f.d[1]===-1?(mat.bottom??mat.tile):mat.tile;
+    faceVertices(vertices,b.x,b.y,b.z,f,tile);
+   }
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER,c.buffer);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(vertices),gl.STATIC_DRAW);c.count=vertices.length/6;meshCount+=c.count;
  }
- gl.bindBuffer(gl.ARRAY_BUFFER,mesh);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(vertices),gl.STATIC_DRAW);meshCount=vertices.length/6;dirty=false;
+ dirtyChunks.clear();
+}
+function drawChunks(vp){
+ const planes=[];for(const axis of [0,1,2])for(const sign of [-1,1])planes.push([vp[3]+sign*vp[axis],vp[7]+sign*vp[4+axis],vp[11]+sign*vp[8+axis],vp[15]+sign*vp[12+axis]]);
+ for(const c of chunks.values()){
+  const x=c.x+CHUNK/2,y=(c.minY+c.maxY)/2,z=c.z+CHUNK/2,hy=(c.maxY-c.minY)/2;
+  if(planes.some(p=>p[0]*x+p[1]*y+p[2]*z+p[3]+Math.abs(p[0])*CHUNK/2+Math.abs(p[1])*hy+Math.abs(p[2])*CHUNK/2<0))continue;
+  bind(c.buffer);gl.drawArrays(gl.TRIANGLES,0,c.count);
+ }
 }
 
 // ----- Player physics, collisions and exact voxel ray casting -----
@@ -312,12 +333,14 @@ function openGameSlot(number){
 }
 function queueEdit(x,y,z,id){online.pending.push({id:online.nextAction++,type:id===null?'mine':'place',x,y,z,...(id===null?{}:{block:id})});}
 function applySharedEdits(edits){
- // A server snapshot is the authority. Keep only still-unacknowledged optimistic actions on top.
- for(const k of [...world.keys()])if(!base.has(k))world.delete(k);
- for(const [k,b]of base)world.set(k,{...b});
- for(const [k,id]of Object.entries(edits)){const coords=k.split(',').map(Number);if(base.get(k)?.protected||VibeWorld.reserved(...coords))continue;if(id===null)world.delete(k);else{const [x,y,z]=k.split(',').map(Number);world.set(k,{x,y,z,id,protected:false});}}
- for(const a of online.pending){const k=key(a.x,a.y,a.z);if(a.type==='mine')world.delete(k);else world.set(k,{x:a.x,y:a.y,z:a.z,id:a.block,protected:false});}
- dirty=true;
+ // Restore only changed cells, then retain unacknowledged optimistic edits.
+ const next=new Map(Object.entries(edits));for(const a of online.pending)next.set(key(a.x,a.y,a.z),a.type==='mine'?null:a.block);
+ for(const k of new Set([...overlayKeys,...next.keys()])){
+  const coords=k.split(',').map(Number),original=base.get(k);
+  const id=original?.protected||VibeWorld.reserved(...coords)?original?.id:next.has(k)?next.get(k):original?.id;
+  if(id==null)removeBlock(k);else put(...coords,id,original?.protected||false);
+ }
+ overlayKeys=new Set(next.keys());
 }
 function applySnapshot(data){
  if(Number.isInteger(data.ack)){online.pending=online.pending.filter(a=>a.id>data.ack);online.nextAction=Math.max(online.nextAction,data.ack+1);}
@@ -368,6 +391,7 @@ function renderPeers(){
   part(22,-.15,1.6,-.258,.07,.065,.02);part(22,.08,1.6,-.258,.07,.065,.02);
  }
 }
+const labelNodes=new Map();
 function renderWorldLabels(vp,e){
  const layer=$('world-labels');const labels=[];
  const project=(x,y,z)=>{const w=vp[3]*x+vp[7]*y+vp[11]*z+vp[15];if(w<=0)return null;const nx=(vp[0]*x+vp[4]*y+vp[8]*z+vp[12])/w,ny=(vp[1]*x+vp[5]*y+vp[9]*z+vp[13])/w;if(Math.abs(nx)>1.15||Math.abs(ny)>1.15)return null;return {x:(nx+1)*innerWidth/2,y:(1-ny)*innerHeight/2};};
@@ -381,8 +405,8 @@ function renderWorldLabels(vp,e){
    return y>1&&y<5&&lateral<o.halfWidth;
   });if(obscured)continue;const p=project(cx,6.4,cz);if(p)labels.push({key:'game-'+s.number,...p,text:`${s.number===1?'★ ':''}${gameFor(s.number).name}`,sub:gameFor(s.number).status==='ready'?'WALK THROUGH TO PLAY':'SLOT '+s.number+' · COMING SOON',ready:gameFor(s.number).status==='ready'});}
  for(const peer of online.peers.values()){const p=project(peer.drawx,peer.drawy+2.2,peer.drawz);if(p)labels.push({key:peer.id,...p,text:peer.name,sub:'',ready:false});}
- const keep=new Set();for(const l of labels){keep.add(l.key);let node=layer.querySelector(`[data-key="${l.key}"]`);if(!node){node=document.createElement('div');node.dataset.key=l.key;node.append(document.createElement('b'),document.createElement('small'));layer.append(node);}node.className='world-label'+(l.ready?' ready':'');node.style.transform=`translate(${l.x}px,${l.y}px) translate(-50%,-100%)`;node.firstElementChild.textContent=l.text;node.lastElementChild.textContent=l.sub;}
- for(const node of [...layer.children])if(!keep.has(node.dataset.key))node.remove();
+ const keep=new Set();for(const l of labels){keep.add(l.key);let node=labelNodes.get(l.key);if(!node){node=document.createElement('div');node.append(document.createElement('b'),document.createElement('small'));labelNodes.set(l.key,node);layer.append(node);}const cls='world-label'+(l.ready?' ready':'');if(node.className!==cls)node.className=cls;node.style.transform=`translate(${l.x}px,${l.y}px) translate(-50%,-100%)`;if(node.firstElementChild.textContent!==l.text)node.firstElementChild.textContent=l.text;if(node.lastElementChild.textContent!==l.sub)node.lastElementChild.textContent=l.sub;}
+ for(const [k,node]of labelNodes)if(!keep.has(k)){node.remove();labelNodes.delete(k);}
 }
 async function refreshCatalog(){try{const r=await fetch(HOSTED?'/api/catalog':'game-catalog.json',{cache:'no-cache'});if(r.ok){const c=await r.json();if(c.schema===1&&Array.isArray(c.slots))catalog=c;}}catch{/* The bundled Bedwars doorway stays available. */}}
 function leaveRoom(){
@@ -424,13 +448,13 @@ function render(){
  const view=new Float32Array([cy,sy*sp,sy*cp,0,0,cp,-sp,0,-sy,cy*sp,cy*cp,0,-cy*e.x+sy*e.z,-sy*sp*e.x-cp*e.y-cy*sp*e.z,-sy*cp*e.x+sp*e.y-cy*cp*e.z,1]);
  const f=1/Math.tan((keys.ShiftLeft||keys.ShiftRight?79:73)*Math.PI/360),near=.06,far=300;
  const proj=new Float32Array([f/(w/h),0,0,0,0,f,0,0,0,0,(far+near)/(near-far),-1,0,0,2*far*near/(near-far),0]);
- gl.uniformMatrix4fv(loc.uVP,false,multiply(proj,view));gl.uniform3f(loc.uEye,e.x,e.y,e.z);gl.uniformMatrix4fv(loc.uModel,false,ID);gl.uniform3f(loc.uTint,1,1,1);
- if(dirty)rebuild();bind(mesh);gl.drawArrays(gl.TRIANGLES,0,meshCount);
+ const vp=multiply(proj,view);gl.uniformMatrix4fv(loc.uVP,false,vp);gl.uniform3f(loc.uEye,e.x,e.y,e.z);gl.uniformMatrix4fv(loc.uModel,false,ID);gl.uniform3f(loc.uTint,1,1,1);
+ if(dirtyChunks.size)rebuild();drawChunks(vp);
  // Chunky clouds use the same cube renderer as the island blocks.
  for(const [x,y,z] of [[-30,19,-35],[12,24,-50],[34,21,15],[-28,23,27]]){
   drawBox(23,x+Math.sin(clock*.015)*2,y,z,13,1.5,5);drawBox(23,x+3,y+1.5,z+1,6,1,3);
  }
- renderPortals();renderPeers();renderWorldLabels(multiply(proj,view),e);
+ renderPortals();renderPeers();renderWorldLabels(vp,e);
  for(const p of particles)drawBox(BLOCKS[p.id]?.tile??18,p.x,p.y,p.z,.13,.13,.13);
  if(state==='playing'&&target)drawOutline(target.block);
 }
@@ -440,19 +464,24 @@ function update(dt){
   move(dt);checkPortals(dt);target=raycast();
   if(keys.KeyQ||buttons[0])mineBlock(dt);else{mining=0;miningKey='';}
   if((keys.KeyE||buttons[2])&&ITEMS[SLOTS[selected]].block!==undefined&&cooldown===0)placeBlock();
+
+ }
+ for(let i=particles.length-1;i>=0;i--){const p=particles[i];p.life-=dt;if(p.life<=0){particles.splice(i,1);continue;}p.vy-=dt*7;p.x+=p.vx*dt;p.y+=p.vy*dt;p.z+=p.vz*dt;}
+ if(performance.now()>toastUntil)$('toast').classList.remove('visible');
+}
+let hudPaintAt=0;
+function paintGameHUD(){
+ if(state!=='playing')return;
   const b=target?.block,gate=nearbyGate();$('target').textContent=gate?`${gameFor(gate.number).name} · E to view`:b?`${BLOCKS[b.id].name}${b.protected?' · protected foundation':' · Q to mine'}`:'';
   $('mine-track').style.display=mining>0?'block':'none';$('mine-track').firstElementChild.style.width=`${clamp(mining/(SLOTS[selected]==='pick'?.2:.55)*100,0,100)}%`;
   $('area').textContent=VibeWorld.areaAt(player.x,player.y,player.z);
   $('coords').textContent=`X ${Math.floor(player.x)}  Y ${Math.floor(player.y)}  Z ${Math.floor(player.z)}`;
- }
- for(let i=particles.length-1;i>=0;i--){const p=particles[i];p.life-=dt;if(p.life<=0){particles.splice(i,1);continue;}p.vy-=dt*7;p.x+=p.vx*dt;p.y+=p.vy*dt;p.z+=p.vz*dt;}
- if(performance.now()>toastUntil)$('toast').classList.remove('visible');
 }
 function frame(now){
  const dt=Math.min(.05,(now-lastTime)/1000||.016);lastTime=now;
  // Small physics steps prevent tunneling through walls on slow frames.
  const steps=Math.ceil(dt*120);for(let i=0;i<steps;i++)update(dt/steps);
- render();requestAnimationFrame(frame);
+ if(now>=hudPaintAt){paintGameHUD();hudPaintAt=now+50;}render();requestAnimationFrame(frame);
 }
 canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();pause();$('error-message').textContent='Graphics were interrupted. Reload the page to continue; your saved builds will return.';$('error').hidden=false;});
 generate();if(!HOSTED)load();renderHotbar();document.body.classList.add('menu-open');

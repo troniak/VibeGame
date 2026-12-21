@@ -105,3 +105,12 @@ When changing the lobby client or server, run the checks above and republish the
 When changing Bedwars, republish the existing Bedwars game at the URL in slot 1. Keep that slot linked to the live URL. Future game-catalog entries committed to `main` refresh automatically; full game code changes require publication.
 
 Future games receive a `return` URL parameter when entered through a portal. They should navigate to that destination after their match finishes. Bedwars implements this return flow and preserves the original room. Only ready portals activate; unfinished slots remain inactive.
+
+## Rendering performance
+
+Block meshes are stored in 12-by-12 chunks. An edit rebuilds only its chunk and any neighboring
+chunk that shares an affected face. Shared snapshots update changed cells while retaining pending
+local actions; unchanged cells never dirty a mesh. Chunks outside the camera frustum are skipped.
+Label elements are reused, and the HUD updates at 20 Hz independently of the 120 Hz physics steps.
+`node tests/performance.cjs` checks exposed faces, chunk seams, mining, authoritative rollback,
+pending edits, unchanged snapshots and camera culling, and prints local rebuild timings.

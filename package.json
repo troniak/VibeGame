@@ -7,7 +7,7 @@
     "build": "node build.mjs",
     "start": "node server/local.mjs",
     "check": "node --check game.js && node --check world.js && node --check server/worker.js",
-    "test": "node build.mjs && node tests/server.mjs && node tests/lobby.cjs && node tests/online.cjs"
+    "test": "node build.mjs && node tests/server.mjs && node tests/lobby.cjs && node tests/online.cjs && node tests/performance.cjs"
   },
   "devDependencies": {
     "playwright": "1.65.2"
