@@ -352,6 +352,15 @@ export class LootManager {
     this.beamMats.clear();
   }
 
+  /** Show or hide every loot model (hidden while the player is in the Gulag arena). */
+  setVisible(v: boolean): void {
+    this.root.visible = v;
+  }
+
+  get visible(): boolean {
+    return this.root.visible;
+  }
+
   // ---------- Per frame ----------
 
   /**

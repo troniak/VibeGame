@@ -6,7 +6,7 @@ An original browser 3D first-person battle royale set on **Kestrel Isle**. It's 
 
 **Phase 2: online matches.** An authoritative Node.js WebSocket server runs matches at 30 Hz. The client predicts its own movement and reconciles with the server, smooths other players' movement, and hits are lag-compensated. There's a guest callsign, Quick Play (Solo or Duos, launching 30 s after the first player joins, with bots filling empty seats) and custom lobbies (Solo or Duos, 10/25/40 players, bots on or off, 4 storm speeds, Gulag flag, public or a 6-character invite code). Server-side bots drop at named locations, loot, move ahead of the storm and fight. The storm has 8 shrinking circles with a purple wall and HP-only damage. Duos players are downed instead of eliminated, bleed out, can be revived with F, and can spectate their teammate after elimination.
 
-The plane drop, the 1v1 respawn arena (Gulag) and audio come in Phase 3.
+**Phase 3: the drop, the Gulag, results and sound.** Every online match starts aboard a transport plane that flies a random line across Kestrel Isle. Press Space once the doors open to jump, steer and dive in freefall, and press Space again to open the parachute (it opens by itself about 90 m above the ground; landings never cause fall damage). Anyone still aboard is pushed out before the plane leaves the island. With the Gulag on (always on in Quick Play), your first elimination sends you to a walled 1v1 arena. You fight another eliminated player, or a stand-in bot after about 8 s, with an identical random loadout. The winner redeploys by parachute inside the safe circle. The Gulag closes when Circle 3 starts shrinking. The results screen shows placement (Victory for the winning team), kills, damage dealt and time survived, with Play Again and Return to Lobby. All sound is generated in the browser with Web Audio: gunshots per weapon, footsteps, hits, the storm, the plane, wind and Gulag cues.
 
 ## Run it
 
@@ -36,7 +36,7 @@ URL options: `?seed=12` builds a different island, `?size=1500` builds a 1.5 km 
 | --- | --- |
 | WASD, mouse | Move, look |
 | LMB / RMB | Fire / aim down sights |
-| Space | Jump, or vault onto a ledge in front of you |
+| Space | Jump, or vault onto a ledge in front of you. In the plane: jump out. In freefall: open the parachute |
 | Shift / C | Sprint / crouch |
 | R | Reload |
 | F or E | Pick up / open crate |
@@ -50,7 +50,7 @@ URL options: `?seed=12` builds a different island, `?size=1500` builds a 1.5 km 
 ## Layout
 
 ```
-shared/src/   Deterministic rules used by the client and the future server:
+shared/src/   Deterministic rules used by the client and the server:
               weapons.ts (7 guns, 5 rarities, damage falloff), rules.ts (health, armor, 8 storm circles),
               map.ts (Kestrel Isle POIs, roads, river, A–H × 1–8 grid), island.ts (heightmap, bridges,
               buildings, trees), loot.ts (loot, crates, caches, dummies), rng.ts
@@ -60,8 +60,10 @@ client/src/   types.ts (module contracts), main.ts (wiring),
 client/public/assets/manifest.json   Registered .glb models (written by tools/assets); missing ones fall back to procedural models
 tools/assets/ Blender generators for every model, the Mixamo character packer and the manifest check (see tools/assets/README.md)
               protocol.ts (wire messages + module contracts), movement.ts, combat.ts, arsenal.ts, storm.ts, survival.ts
+              drop.ts (plane route, freefall, parachute), gulag.ts (arena, queue, loadout, when it closes)
 server/src/   lobby/ (Quick Play, custom lobbies, invite codes), match/ (authoritative Match), bots/ (bot AI), net/ (ws server)
 client/src/net/  NetClient, guest identity, prediction/reconciliation, interpolation
+client/src/audio/ procedural Web Audio (synth, cues, ambient beds, mix)
 tests/        Vitest unit tests
 ```
 

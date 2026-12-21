@@ -4,6 +4,8 @@
  * built against it in parallel.
  *
  * Module map (each implements the functions named in its section below, with exactly these names):
+ *   shared/src/drop.ts       Phase 3: plane route, freefall and parachute (THREE-free, server sim + client prediction)
+ *   shared/src/gulag.ts      Phase 3: the Gulag 1v1 arena (an Island of its own), pairing queue, loadouts, timing
  *   shared/src/movement.ts   THREE-free player movement (server sim + client prediction)
  *   shared/src/combat.ts     shots, hitboxes, lag-compensation history, damage vs armor
  *   shared/src/storm.ts      storm plan (seeded centres) and runtime state
@@ -53,7 +55,7 @@ export interface LobbyConfig {
   /** Fill empty seats with bots at launch. */
   bots: boolean;
   stormSpeed: StormSpeed;
-  /** Gulag (1v1 respawn arena) arrives in Phase 3; Phase 2 stores and shows the flag only. */
+  /** Gulag (1v1 respawn arena): your first elimination sends you there; win to redeploy by parachute. */
   gulag: boolean;
   visibility: 'public' | 'private';
 }
@@ -96,6 +98,12 @@ export const BTN = {
   /** H / 5. */
   medkit: 1 << 12,
 } as const;
+/*
+ * Phase 3 reuses BTN.jump (Space) in the air: in the plane it jumps out; in freefall it opens the parachute.
+ * In freefall and under the parachute, PlayerInput.pitch steers the dive (looking down = faster, steeper)
+ * and WASD steers horizontally relative to yaw. Nobody can fire, reload, plate or heal while airborne
+ * (air !== null).
+ */
 
 export interface PlayerInput {
   /** Strictly increasing per client; the server acks the last one applied. */
@@ -131,7 +139,14 @@ export interface MoveState {
   /** Seconds a released jump still counts for a mid-air mantle (JUMP_BUFFER after release, else 0). */
   jumpBuffer: number;
   vault: { t: number; fromX: number; fromY: number; fromZ: number; toX: number; toY: number; toZ: number } | null;
+  /**
+   * Phase 3. null = on foot (all Phase 2 rules). 'plane' = riding the plane: the match sets x/y/z from
+   * planeAt() every tick and stepMove does nothing. 'freefall' / 'parachute': stepMove delegates to
+   * drop.ts stepAir(). Landing sets it back to null.
+   */
+  air: AirPhase | null;
 }
+export type AirPhase = 'plane' | 'freefall' | 'parachute';
 export interface MoveOptions {
   ads: boolean;
   /** e.g. 0.55 while channelling. 0 = cannot move (downed players use DOWNED_SPEED_SCALE). */
@@ -140,9 +155,10 @@ export interface MoveOptions {
 }
 /*
  * movement.ts exports:
- *   createMoveState(island: Island, x: number, z: number, yaw?: number): MoveState
+ *   createMoveState(island: Island, x: number, z: number, yaw?: number): MoveState   // air: null
  *   stepMove(island: Island, s: MoveState, input: PlayerInput, opts: MoveOptions, props?: PropColliders | null): { fallDamage: number }
  *       mutates s; deterministic for the same inputs; uses input.dt, input.yaw/pitch, buttons.
+ *       Phase 3: air === 'plane' → no-op; 'freefall' | 'parachute' → stepAir(island, s, input), fallDamage 0.
  *   eyePosition(s: MoveState): Vec3
  *   PLAYER_RADIUS, STAND_HEIGHT, CROUCH_HEIGHT constants.
  */
@@ -258,6 +274,98 @@ export const DOWNED_SPEED_SCALE = 0.25;
  *   eliminate(v: Vitals): void
  */
 
+// ---------- Drop (shared/src/drop.ts) ----------
+/**
+ * The plane flies in a straight line across a random chord of the island at a fixed altitude, starting
+ * at match time 0. Route time t = seconds since match start.
+ */
+export interface PlaneRoute {
+  /** Start and end points (outside the island edge), world metres. */
+  ax: number; az: number; bx: number; bz: number;
+  /** Feet height of riders / plane body height above sea level (m). */
+  altitude: number;
+  /** m/s along the route. */
+  speed: number;
+  /** Seconds from A to B. */
+  duration: number;
+  /** Route time when the doors open (plane over land); Space does nothing before this. */
+  doorsOpen: number;
+  /** Route time when everyone still aboard is ejected automatically (last land before B). */
+  ejectAt: number;
+  /** Heading (yaw, same convention as PlayerInput.yaw) from A to B. */
+  yaw: number;
+}
+/*
+ * drop.ts exports (suggested values; tune in drop.ts, everyone imports the constants):
+ *   PLANE_ALTITUDE ≈ 450, PLANE_SPEED ≈ 32
+ *   FREEFALL_MIN_FALL ≈ 18 (level glide), FREEFALL_MAX_FALL ≈ 55 (straight dive) m/s,
+ *   FREEFALL_GLIDE_SPEED ≈ 22 m/s horizontal max, CHUTE_FALL ≈ 6, CHUTE_GLIDE_SPEED ≈ 11 m/s
+ *   MIN_DEPLOY_HEIGHT ≈ 25 m above ground (Space below this does nothing; auto-deploy happens first)
+ *   AUTO_DEPLOY_HEIGHT ≈ 90 m above ground (freefall becomes parachute automatically)
+ *   REDEPLOY_HEIGHT ≈ 160 m above ground (Gulag winners come back under a parachute from here)
+ *   planPlaneRoute(island: Island, seed: number): PlaneRoute   // random chord that crosses plenty of land
+ *   planeAt(route: PlaneRoute, t: number): Vec3 & { yaw: number }  // clamped to [0, duration]
+ *   createPlaneMove(island: Island, route: PlaneRoute, t: number): MoveState  // air 'plane', at planeAt
+ *   eject(s: MoveState, route: PlaneRoute): void   // plane → freefall just below the plane, inheriting a little forward speed
+ *   stepAir(island: Island, s: MoveState, input: PlayerInput): { landed: boolean; deployed: boolean }
+ *       freefall/parachute physics; BTN.jump deploys (if above MIN_DEPLOY_HEIGHT); auto-deploys at AUTO_DEPLOY_HEIGHT;
+ *       lands on island.surfaceAt (or water) with no fall damage, sets air = null, grounded = true; clamps to the island bounds
+ *   heightAboveGround(island: Island, s: MoveState): number
+ *   createRedeployMove(island: Island, x: number, z: number, yaw: number): MoveState  // air 'parachute' at REDEPLOY_HEIGHT above ground
+ */
+
+// ---------- Gulag (shared/src/gulag.ts) ----------
+/**
+ * The Gulag is a small, symmetric, walled arena that is its own Island (createGulagArena()), so movement,
+ * raycastWorld and hitboxes work unchanged: a player's `zone` decides which Island they move and shoot in.
+ * Players in different zones never see, hit or block each other.
+ */
+export type Zone = 'island' | 'gulag';
+export type GulagState =
+  /** Waiting for an opponent (a human, or a bot after GULAG_BOT_WAIT seconds). */
+  | 'queued'
+  /** In the arena, frozen, before the round starts. */
+  | 'countdown'
+  | 'fighting'
+  /** Won: about to redeploy (the server moves you to the island under a parachute after GULAG_RESULT_SECONDS). */
+  | 'won'
+  /** Lost, or the Gulag closed while you were queued: eliminated for good. */
+  | 'lost';
+export interface GulagSelf {
+  state: GulagState;
+  opponentId: string | null;
+  opponentName: string | null;
+  /** Seconds left in the current state (queue wait estimate, countdown, round timer, result screen); 0 if none. */
+  seconds: number;
+}
+/*
+ * gulag.ts exports:
+ *   GULAG_BOT_WAIT = 8           seconds a lone queued human waits before a bot opponent is created
+ *   GULAG_COUNTDOWN = 3          frozen seconds in the arena before the round
+ *   GULAG_ROUND_SECONDS = 60     round timer; at 0 the player with more hp+armor wins (tie: the one who has dealt more damage this round, else both lose)
+ *   GULAG_RESULT_SECONDS = 3     seconds of the won/lost banner before redeploy / spectate
+ *   createGulagArena(): Island   // flat walled arena about 48 × 32 m, mirror-symmetric cover; pois/roads/river/bridges empty;
+ *                                // isLand always true inside; config { seed: -1, size }
+ *   GULAG_SPAWNS: [{ x, z, yaw }, { x, z, yaw }]   // mirror images, facing each other
+ *   gulagLoadout(rng: () => number): { weapon: WeaponId; rarity: RarityId; ammo: number }  // one random loadout shared by both fighters
+ *       (ammo = reserve rounds of that weapon's ammo type); fighters get 0 plates, 0 medkits, full hp, 0 armor, slot 1 empty
+ *   gulagOpen(plan: StormPlan, seconds: number): boolean   // false from the moment Circle 3 (index 2) starts shrinking
+ *   class GulagQueue {
+ *     add(id: string, human: boolean, time: number): void; remove(id: string): void; has(id: string): boolean;
+ *     /// Pairs to start now: humans with humans first (oldest first); a human who has waited ≥ GULAG_BOT_WAIT
+ *     /// gets { a: id, b: null } (null = create a bot). Non-humans are only ever paired with humans.
+ *     take(time: number): { a: string; b: string | null }[];
+ *     waitedFor(id: string, time: number): number;
+ *     clear(): string[];   // everyone still queued (the Gulag closed)
+ *   }
+ * Rules (server/src/match): only humans go to the Gulag, once per match, when config.gulag is on, the Gulag is
+ * open and they are fully eliminated (Duos: dead, not downed). A queued/fighting player's team is still in the
+ * match for placement, but the match ends as soon as ≤ 1 team has anyone alive on the island; anyone left in
+ * the Gulag then is placed with their team. The winner redeploys with createRedeployMove over a random land
+ * point inside the current safe circle, keeping the Gulag loadout. Fall-back bots (ids 'gulag-bot-<n>') exist
+ * only in the arena, count for nothing and are removed after their round.
+ */
+
 // ---------- Snapshots (server → client) ----------
 /** Everyone the client can see. Positions are feet. */
 export interface EntitySnap {
@@ -274,6 +382,8 @@ export interface EntitySnap {
   fired: boolean;
   /** Teammates only (else null): hp / armor / downedHp for the squad HUD. */
   hp: number | null; armor: number | null; downedHp: number | null;
+  /** Phase 3: airborne state for remotes (freefall pose / parachute model). Players aboard the plane are not sent. */
+  air: AirPhase | null;
 }
 
 export interface WeaponSlotSnap { weapon: WeaponId; rarity: RarityId; ammoInMag: number }
@@ -292,6 +402,12 @@ export interface SelfSnap {
   kills: number;
   /** Who this player is watching after elimination (a surviving teammate), else null. */
   spectating: string | null;
+  /** Phase 3: which Island this player is in. Entities, shots and loot in the snapshot are for this zone only. */
+  zone: Zone;
+  /** Phase 3: Gulag status while queued / in the arena / on the result banner, else null. */
+  gulag: GulagSelf | null;
+  /** Phase 3: total damage dealt to enemies (hp + armor), for the results screen. */
+  damageDealt: number;
 }
 
 export type MatchEvent =
@@ -303,7 +419,9 @@ export type MatchEvent =
   /** Sent only to the victim; from = attacker position for the damage indicator. */
   | { type: 'damaged'; amount: number; fromX: number; fromZ: number }
   | { type: 'toast'; text: string }
-  | { type: 'shot'; id: string; from: Vec3; to: Vec3 };
+  | { type: 'shot'; id: string; from: Vec3; to: Vec3 }
+  /** Phase 3, broadcast: a Gulag round finished (both fighters also get their result in SelfSnap.gulag). */
+  | { type: 'gulag'; winner: string | null; loser: string | null };
 
 export interface Snapshot {
   tick: number;
@@ -319,6 +437,10 @@ export interface Snapshot {
   lootRemoved: number[];
   containersOpened: number[];
   events: MatchEvent[];
+  /** Phase 3: route time of the plane (MatchStart.plane), or null once it has passed B and despawned. */
+  planeT: number | null;
+  /** Phase 3: can eliminated players still go to the Gulag (config.gulag and Circle 3 not yet shrinking). */
+  gulagOpen: boolean;
 }
 
 export interface MatchStart {
@@ -332,6 +454,8 @@ export interface MatchStart {
   /** Loot is generateLoot(createIsland(island)) on both sides; this is just a checksum (floor.length). */
   lootCount: number;
   players: { id: string; name: string; team: number; bot: boolean }[];
+  /** Phase 3: everyone starts aboard this plane (MoveState.air = 'plane'). */
+  plane: PlaneRoute;
 }
 
 export interface MatchResult {
@@ -340,6 +464,10 @@ export interface MatchResult {
   /** Ids of the winning team. */
   winners: string[];
   winnerNames: string[];
+  /** Phase 3: hp + armor damage dealt to enemies over the whole match (Gulag rounds included). */
+  damageDealt: number;
+  /** Phase 3: seconds from match start to this player's final elimination (or to the end of the match). */
+  survivalSeconds: number;
   /**
    * Set when the server ended the match because of an internal error: there is no real result (placement is
    * last, no winners). Optional, so older clients simply show the neutral result.

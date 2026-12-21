@@ -87,7 +87,13 @@ export class ShotEffects {
     p.sprite.visible = true;
   }
 
-  /** Remove from the scene and free the pooled geometry/materials (the shared glow texture stays). */
+  /** Hide every live tracer and puff (zone change). */
+  clear(): void {
+    for (const t of this.tracers) { t.life = 0; t.line.visible = false; }
+    for (const p of this.puffs) { p.life = 0; p.sprite.visible = false; }
+  }
+
+  /** Remove from the scene and free GPU resources (the shared glow texture stays cached). */
   dispose(): void {
     this.root.removeFromParent();
     for (const t of this.tracers) { t.line.geometry.dispose(); t.mat.dispose(); }

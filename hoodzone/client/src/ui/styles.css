@@ -782,6 +782,75 @@ kbd {
 .hz-lg-next { border: 2px dashed rgba(255, 255, 255, 0.85); }
 .hz-lg-mate { background: #5ee0a0; }
 
+/* ---------- HUD: Phase 3 (drop, Gulag) ---------- */
+.hz-air {
+  position: absolute; right: var(--pad); top: 50%;
+  transform: translateY(-50%);
+  width: calc(150 * var(--u));
+  padding: calc(8 * var(--u)) calc(12 * var(--u));
+  display: flex; flex-direction: column; gap: calc(4 * var(--u));
+  border-right: 3px solid #4fb3ff;
+}
+.hz-air-phase { font-size: calc(12 * var(--u)); font-weight: 800; letter-spacing: 0.22em; color: var(--hz-dim); text-transform: uppercase; }
+.hz-air-alt { font-size: calc(34 * var(--u)); font-weight: 900; line-height: 1; font-variant-numeric: tabular-nums; }
+.hz-air-bar { position: relative; height: calc(6 * var(--u)); background: rgba(255, 255, 255, 0.12); border-radius: 1px; }
+.hz-air-fill { position: absolute; inset: 0; transform-origin: left; transform: scaleX(var(--v, 0)); background: #4fb3ff; transition: transform 0.1s linear; }
+.hz-air-mark { position: absolute; top: -3px; bottom: -3px; left: calc(var(--v, 0) * 100%); width: 2px; background: #ffd34d; }
+.hz-air-rows { display: flex; flex-direction: column; gap: 1px; }
+.hz-air-row { display: flex; justify-content: space-between; font-size: calc(13 * var(--u)); font-weight: 700; letter-spacing: 0.08em; color: var(--hz-dim); }
+.hz-air-row b { color: var(--hz-text); font-variant-numeric: tabular-nums; }
+.hz-air-timer { margin-top: 2px; font-size: calc(14 * var(--u)); font-weight: 800; letter-spacing: 0.04em; color: #ffd34d; font-variant-numeric: tabular-nums; }
+.hz-air.is-low { border-right-color: #ffd34d; }
+.hz-air.is-low .hz-air-alt { color: #ffd34d; animation: hz-pulse 0.7s ease-in-out infinite; }
+
+.hz-gulag {
+  position: absolute; left: 50%; top: calc(150 * var(--u));
+  transform: translateX(-50%);
+  min-width: calc(300 * var(--u));
+  padding: calc(8 * var(--u)) calc(20 * var(--u));
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  background: linear-gradient(180deg, rgba(30, 32, 36, 0.85), rgba(10, 14, 20, 0.7));
+  border: 1px solid var(--hz-border);
+  border-top: 3px solid #d9a21b;
+  border-radius: 3px;
+  text-align: center;
+}
+.hz-gulag-tag { font-size: calc(11 * var(--u)); font-weight: 900; letter-spacing: 0.4em; color: #d9a21b; text-transform: uppercase; }
+.hz-gulag-title { font-size: calc(24 * var(--u)); font-weight: 900; letter-spacing: 0.04em; text-transform: none; }
+.hz-gulag-detail { font-size: calc(15 * var(--u)); font-weight: 700; color: var(--hz-dim); font-variant-numeric: tabular-nums; text-transform: none; }
+.hz-gulag[data-tone="fight"] { border-top-color: #ff6a3d; }
+.hz-gulag[data-tone="win"] { border-top-color: #5ee0a0; }
+.hz-gulag[data-tone="win"] .hz-gulag-title { color: #5ee0a0; }
+.hz-gulag[data-tone="lose"] { border-top-color: #ff3b3b; }
+.hz-gulag[data-tone="lose"] .hz-gulag-title { color: #ff5c5c; }
+.hz-gulag-big {
+  position: absolute; left: 50%; top: 38%;
+  transform: translate(-50%, -50%);
+  font-size: calc(140 * var(--u)); font-weight: 900; font-style: italic; line-height: 1;
+  color: #fff; text-shadow: 0 4px 30px rgba(0, 0, 0, 0.7), 0 0 2px #000;
+  pointer-events: none;
+}
+.hz-gulag-big.is-pop { animation: hz-gulag-pop 0.9s ease-out both; }
+@keyframes hz-gulag-pop { from { transform: translate(-50%, -50%) scale(1.6); opacity: 0; } 25% { opacity: 1; } to { transform: translate(-50%, -50%) scale(1); opacity: 0.85; } }
+
+.hz-gulag-chip {
+  align-self: stretch;
+  display: flex; align-items: center; gap: 6px;
+  padding: calc(4 * var(--u)) calc(10 * var(--u));
+  font-size: calc(12 * var(--u)); font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase;
+  color: var(--hz-dim);
+  border-left: 3px solid rgba(255, 255, 255, 0.3);
+}
+.hz-gulag-chip-icon { width: calc(8 * var(--u)); height: calc(8 * var(--u)); border-radius: 1px; background: rgba(255, 255, 255, 0.35); transform: rotate(45deg); }
+.hz-gulag-chip.is-open { color: var(--hz-text); border-left-color: #d9a21b; }
+.hz-gulag-chip.is-open .hz-gulag-chip-icon { background: #d9a21b; }
+
+/* In the arena the island minimap means nothing: keep only the location line. */
+.hz-hud.is-gulag .hz-minimap-frame { display: none; }
+
+/* results: Play again / stats */
+.hz-results-stats .hz-stat-value { font-variant-numeric: tabular-nums; }
+
 /* ---------- Lobby (front menu) ---------- */
 .hz-lobby { place-items: start center; }
 .hz-lobby-inner { width: min(1080px, 100%); padding: 28px 28px 40px; display: flex; flex-direction: column; gap: 18px; }
@@ -883,7 +952,7 @@ kbd {
 .hz-results-place small { font-size: 0.32em; font-style: normal; letter-spacing: 0.06em; color: var(--hz-dim); margin-left: 8px; }
 .hz-results.is-win .hz-results-place { color: var(--hz-accent); text-shadow: 0 6px 40px rgba(255, 106, 61, 0.35); }
 .hz-results-title { margin: 0; font: 800 30px/1 var(--hz-font); letter-spacing: 0.1em; text-transform: uppercase; }
-.hz-results-stats { display: flex; gap: 10px; justify-content: center; }
+.hz-results-stats { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
 .hz-results-stats .hz-stat { min-width: 96px; padding: 8px 14px; }
 .hz-results-stats .hz-stat-value { font-size: 32px; color: #fff; }
 .hz-results-stats .hz-stat-label { font-size: 12px; }

@@ -14,6 +14,14 @@ import { Inventory, WeaponSystem, weaponName, type WeaponSlot } from './weapons'
 
 const PING_TOGGLE_RADIUS = 15;
 const MAX_PINGS = 3;
+/** Landings from higher than this (metres) thud even without fall damage. */
+const LAND_SOUND_DROP = 4;
+
+/** Cheap fingerprint of what the player carries, to tell whether an interaction picked something up. */
+function inventorySignature(inv: Inventory): string {
+  const w = inv.slots.map((s) => (s ? `${s.weapon}:${s.rarity}` : '-')).join(',');
+  return `${w}|${Object.values(inv.ammo).join(',')}|${inv.plates}|${inv.medkits}`;
+}
 /** Longest simulation sub-step (s). */
 export const MAX_STEP = 0.05;
 /** Most simulated time per frame (s); longer hitches are dropped rather than simulated. */
@@ -128,8 +136,10 @@ export class GameSession implements GameSessionApi {
     if (frame.fallDamage > 0) {
       this.inventory.hp = Math.max(0, this.inventory.hp - frame.fallDamage);
       events.onHit('body');
+      events.onSound({ kind: 'hurt' });
       if (this.inventory.hp > 0) events.onToast(`Hard landing: -${frame.fallDamage} HP`);
     }
+    if (frame.fallDamage > 0 || frame.landDrop > LAND_SOUND_DROP) events.onSound({ kind: 'land' });
     // Accumulate the frame's look delta: weapons keeps the object for the viewmodel sway in render().
     this.look.dx += frame.lookDx;
     this.look.dy += frame.lookDy;
@@ -144,7 +154,9 @@ export class GameSession implements GameSessionApi {
       const target = this.loot.findInteraction(this.eye, this.fwd, this.player.pos);
       this.prompt = target ? this.loot.promptFor(target) : null;
       if (first && target && (input.pressed('KeyF') || input.pressed('KeyE'))) {
+        const before = inventorySignature(this.inventory);
         for (const msg of this.loot.interact(target, this.inventory, this.player.pos)) events.onToast(msg);
+        if (inventorySignature(this.inventory) !== before) events.onSound({ kind: 'pickup' });
       }
     }
 

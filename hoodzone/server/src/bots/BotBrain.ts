@@ -3,6 +3,11 @@
  *
  * State machine (re-evaluated every tick, highest priority first):
  *   dead       → idle input.
+ *   plane      → aboard the plane: pick a POI near the route (randomised per bot), jump when the plane is
+ *                about closest to it (with jitter).
+ *   skydive    → freefall / parachute: steer toward the drop POI, dive when roughly above it, let the chute
+ *                auto-deploy; then loot that POI first.
+ *   duel       → in the Gulag arena: no loot or storm logic; fight the opponent when visible, else close in.
  *   downed     → crawl toward the nearest standing teammate, else away from the nearest enemy.
  *   fight      → a visible enemy (other team) the bot is aware of is within weapon range. Awareness needs line
  *                of sight plus one of: inside the ~130° view cone, within earshot (20 m), the bot took damage
@@ -41,7 +46,7 @@ import {
 } from './geom';
 import { lootDesire, upgradeSlot, weaponValue } from './lootValue';
 
-export type BotState = 'dead' | 'downed' | 'fight' | 'storm' | 'revive' | 'rotate' | 'loot' | 'travel' | 'wander';
+export type BotState = 'dead' | 'downed' | 'plane' | 'skydive' | 'duel' | 'fight' | 'storm' | 'revive' | 'rotate' | 'loot' | 'travel' | 'wander';
 
 export interface BotDebug {
   state: BotState;
@@ -56,6 +61,8 @@ export interface DebuggableBotBrain extends BotBrain {
 }
 
 const EDGE = 14;
+/** Edge margin inside the Gulag arena (its walls do the blocking). */
+const ARENA_EDGE = 2;
 /** Half-angle of the view cone in which a bot notices players (≈130° total, like a first-person camera). */
 const VIEW_HALF_ANGLE = 65 * DEG;
 /** Players this close are noticed in any direction (footsteps, gunfire). */
@@ -81,6 +88,11 @@ class Bot implements DebuggableBotBrain {
   private state: BotState = 'travel';
   private t = 0;
   private dt = 1 / 30;
+  private edge = EDGE;
+
+  // Drop
+  private dropPoi: Poi | null = null;
+  private jumpAt = Infinity;
 
   // Navigation
   private poi: Poi | null = null;
@@ -160,6 +172,7 @@ class Bot implements DebuggableBotBrain {
     let buttons = 0;
     this.goal = null;
 
+    this.edge = view.zone === 'gulag' ? ARENA_EDGE : EDGE;
     const v = view.self.vitals;
     const health = v.life === 'downed' ? v.downedHp : v.hp + v.armor;
     if (health < this.lastHealth - 0.5) this.lastHurt = this.t;
@@ -168,6 +181,15 @@ class Bot implements DebuggableBotBrain {
     const life = view.self.vitals.life;
     if (life === 'dead') {
       this.state = 'dead';
+    } else if (m.air === 'plane') {
+      this.state = 'plane';
+      buttons = this.ridePlane(view);
+    } else if (m.air === 'freefall' || m.air === 'parachute') {
+      this.state = 'skydive';
+      buttons = this.skydive(view);
+    } else if (view.zone === 'gulag') {
+      this.state = 'duel';
+      buttons = this.duel(view);
     } else if (life === 'downed') {
       this.state = 'downed';
       buttons = this.downed(view);
@@ -187,6 +209,96 @@ class Bot implements DebuggableBotBrain {
       slot: this.slot,
       viewTick: view.tick,
     };
+  }
+
+  // ---------------------------------------------------------------- drop
+  /**
+   * Aboard the plane: pick a POI near the route (weighted toward close, richer ones, randomised per team) and
+   * jump around the moment the plane passes closest to it, with a little jitter so bots don't all leave together.
+   * Teammates make the same pick (the choice is seeded by team and route), so a Duos squad lands together and
+   * can revive each other, as squads did with the Phase 2 ground spawns.
+   */
+  private ridePlane(view: BotView): number {
+    const plane = view.plane;
+    if (!plane) return 0;
+    const r = plane.route;
+    if (!this.dropPoi) {
+      const dx = r.bx - r.ax, dz = r.bz - r.az;
+      const len = Math.hypot(dx, dz) || 1;
+      const ux = dx / len, uz = dz / len;
+      const pois = view.island.pois;
+      const cand = pois.map(p => {
+        const along = (p.x - r.ax) * ux + (p.z - r.az) * uz;
+        const off = Math.abs((p.x - r.ax) * -uz + (p.z - r.az) * ux);
+        const tClosest = along / r.speed;
+        const ok = tClosest > r.doorsOpen && tClosest < r.ejectAt + 4;
+        return { p, tClosest, w: ok ? Math.exp(-off / 160) * (1 + 0.4 * p.lootTier) : 0 };
+      });
+      const total = cand.reduce((a, c) => a + c.w, 0);
+      let pick = cand.find(c => c.w > 0) ?? null;
+      const teamRng = createRng((Math.imul(view.self.team + 1, 0x9e3779b1) ^ Math.round(r.ax * 7 + r.bz * 13)) >>> 0);
+      const teamJitter = -1.5 + 3 * teamRng();
+      if (total > 0) {
+        let x = teamRng() * total;
+        for (const c of cand) { x -= c.w; if (x <= 0 && c.w > 0) { pick = c; break; } }
+      }
+      if (pick) {
+        this.dropPoi = pick.p;
+        this.jumpAt = Math.min(r.ejectAt - 0.2, Math.max(r.doorsOpen + 0.2, pick.tClosest - 4 + teamJitter + this.rand(-0.3, 0.3)));
+      } else {
+        this.jumpAt = r.doorsOpen + this.rand(0.5, Math.max(0.6, r.ejectAt - r.doorsOpen - 0.5));
+      }
+      // After landing, loot the drop POI first.
+      if (this.dropPoi) { this.poi = this.dropPoi; this.visits = 0; this.visitsWanted = 3 + Math.floor(this.rng() * 4); }
+    }
+    // Look along the route; jump once (a single press so the chute isn't opened straight away).
+    this.yaw = turnToward(this.yaw, r.yaw, 180 * DEG * this.dt);
+    this.pitch = -0.2;
+    return plane.t >= this.jumpAt && plane.t >= r.doorsOpen ? BTN.jump : 0;
+  }
+
+  /** Freefall / parachute: steer toward the drop target, dive when roughly above it; the chute opens by itself. */
+  private skydive(view: BotView): number {
+    const m = view.self.move;
+    const target = this.dropPoi ?? this.poi ?? this.choosePoi(view);
+    if (!target) { this.pitch = -0.6; return 0; }
+    const d = Math.hypot(target.x - m.x, target.z - m.z);
+    this.yaw = turnToward(this.yaw, yawTo(m.x, m.z, target.x, target.z), 240 * DEG * this.dt);
+    if (m.air === 'freefall') {
+      // Far: glide (level-ish); close: dive straight down.
+      this.pitch = d > 90 ? -0.25 : d > 40 ? -0.8 : -1.45;
+      return d > 25 ? BTN.forward : 0;
+    }
+    this.pitch = -0.35;
+    return d > 4 ? BTN.forward : 0;
+  }
+
+  // ---------------------------------------------------------------- gulag
+  /** 1v1 in the arena: no loot, no storm; fight when the opponent is in sight, else push toward them around cover. */
+  private duel(view: BotView): number {
+    const self = view.self, m = self.move;
+    if (self.vitals.life !== 'alive') return 0;
+    this.lootTarget = null;
+    this.manageSlots(view);
+    const foes = view.players.filter(p => p.team !== self.team && p.life === 'alive');
+    const seen = foes.filter(p => p.visible);
+    const target = seen.length ? nearest(seen, m.x, m.z) : null;
+    this.trackTarget(target);
+    const weapon = self.weapon ? WEAPONS[self.weapon] : null;
+    if (target && weapon) {
+      if (self.ammoInMag > 0 || self.reserve > 0) {
+        return this.fight(view, target, weapon, Math.hypot(target.x - m.x, target.z - m.z), false);
+      }
+    }
+    this.engaged = false;
+    let buttons = 0;
+    if (weapon && self.reserve > 0 && self.ammoInMag < magazineSize(weapon, self.rarity ?? 'worn') * 0.5 && this.t - this.lastReloadPress > 1.5) {
+      buttons |= BTN.reload;
+      this.lastReloadPress = this.t;
+    }
+    if (!foes.length) { this.resetProgress(view); return buttons; }
+    const f = nearest(foes, m.x, m.z);
+    return buttons | this.navigate(view, f.x, f.z, false);
   }
 
   // ---------------------------------------------------------------- downed
@@ -467,7 +579,7 @@ class Bot implements DebuggableBotBrain {
       }
     }
     if (moveYaw !== null) {
-      const head = steer(view.island, m.x, m.z, m.y, moveYaw, EDGE, this.prefer);
+      const head = steer(view.island, m.x, m.z, m.y, moveYaw, this.edge, this.prefer);
       buttons |= moveButtons(this.yaw, head);
       this.watchProgress(view, true);
       return buttons;
@@ -493,11 +605,11 @@ class Bot implements DebuggableBotBrain {
     if (side !== 0) {
       const sideYaw = this.yaw + side * Math.PI / 2;
       const sd = yawDir(sideYaw);
-      if (blockedAt(view.island, m.x + sd.x * 1.5, m.z + sd.z * 1.5, m.y, EDGE, true)) { side = -side; this.strafeDir = side; }
+      if (blockedAt(view.island, m.x + sd.x * 1.5, m.z + sd.z * 1.5, m.y, this.edge, true)) { side = -side; this.strafeDir = side; }
     }
     if (fwd !== 0) {
       const fd = yawDir(this.yaw + (fwd < 0 ? Math.PI : 0));
-      if (blockedAt(view.island, m.x + fd.x * 1.5, m.z + fd.z * 1.5, m.y, EDGE, true)) fwd = 0;
+      if (blockedAt(view.island, m.x + fd.x * 1.5, m.z + fd.z * 1.5, m.y, this.edge, true)) fwd = 0;
     }
     if (fwd > 0) buttons |= BTN.forward;
     if (fwd < 0) buttons |= BTN.back;
@@ -723,7 +835,7 @@ class Bot implements DebuggableBotBrain {
       const a = this.rng() * Math.PI * 2, r = Math.sqrt(this.rng()) * poi.radius * 0.8;
       x = poi.x + Math.cos(a) * r; z = poi.z + Math.sin(a) * r;
     }
-    const c = clampToIsland(island, x, z, EDGE + 6);
+    const c = clampToIsland(island, x, z, this.edge + 6);
     return { x: c.x, z: c.z, until: this.t + 20 };
   }
 
@@ -750,7 +862,7 @@ class Bot implements DebuggableBotBrain {
   /** Walk toward (gx, gz): sidestep obstacles, jump/detour when stuck. Sets yaw; returns buttons. */
   private navigate(view: BotView, gx: number, gz: number, sprint: boolean): number {
     const m = view.self.move, island = view.island;
-    const g = clampToIsland(island, gx, gz, EDGE);
+    const g = clampToIsland(island, gx, gz, this.edge);
     this.goal = g;
     let tx = g.x, tz = g.z;
     if (this.detour) {
@@ -764,7 +876,7 @@ class Bot implements DebuggableBotBrain {
       if (c) { tx = c.x; tz = c.z; dist = Math.hypot(tx - m.x, tz - m.z); }
     }
     const want = yawTo(m.x, m.z, tx, tz);
-    const head = dist < 3 ? want : steer(island, m.x, m.z, m.y, want, EDGE, this.prefer);
+    const head = dist < 3 ? want : steer(island, m.x, m.z, m.y, want, this.edge, this.prefer);
     this.yaw = turnToward(this.yaw, head, 600 * DEG * this.dt);
     this.levelPitch();
     let buttons = moveButtons(this.yaw, head);
@@ -807,7 +919,7 @@ class Bot implements DebuggableBotBrain {
       const yaw = base + this.prefer * this.rand(60, 120) * DEG;
       const dir = yawDir(yaw);
       const r = this.rand(8, 16);
-      const c = clampToIsland(view.island, m.x + dir.x * r, m.z + dir.z * r, EDGE + 4);
+      const c = clampToIsland(view.island, m.x + dir.x * r, m.z + dir.z * r, this.edge + 4);
       this.detour = { x: c.x, z: c.z, until: this.t + 3 };
       this.resetProgress(view);
     }

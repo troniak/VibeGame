@@ -20,10 +20,15 @@ const idleBot = (id: string): BotBrain => ({
 const human = (id: string, team: number): MatchPlayerSpec => ({ id, name: id.toUpperCase(), team, bot: false });
 
 function makeMatch(players: MatchPlayerSpec[], config: Partial<LobbyConfig> = {}) {
-  return new Match({
+  const match = new Match({
     matchId: 'rules', config: { ...DEFAULT_LOBBY_CONFIG, ...config }, players, seed: 11,
     clock: { now: () => 0 }, createBot: idleBot,
   });
+  // Phase 3: everyone starts aboard the plane. These rules are about players on foot, so land them first
+  // (side by side at an open spot; tests that need other positions teleport afterwards).
+  const spot = openSpot(match.island, match.props);
+  players.forEach((p, i) => { match.inspect(p.id)!.move = createMoveState(match.island, spot.x + 3 * i, spot.z, 0); });
+  return match;
 }
 
 function inputs() {

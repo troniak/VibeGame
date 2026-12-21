@@ -6,6 +6,9 @@ import { createIsland } from '../shared/src/island';
 import type { FloorLoot, LootContainer } from '../shared/src/loot';
 import { BTN, TICK_SECONDS, type MoveState, type PlayerInput, type StormView } from '../shared/src/protocol';
 import { createRng } from '../shared/src/rng';
+import { createPlaneMove, planPlaneRoute } from '../shared/src/drop';
+import { createGulagArena } from '../shared/src/gulag';
+import { createMoveState } from '../shared/src/movement';
 
 const island = createIsland();
 
@@ -31,7 +34,7 @@ function move(x: number, z: number, yaw = 0): MoveState {
   const y = island.surfaceAt(x, z);
   return {
     x, y, z, vx: 0, vy: 0, vz: 0, yaw, pitch: 0, grounded: true, swimming: false, crouching: false, sprinting: false,
-    eyeHeight: 1.65, airTime: 0, peakY: y, takeoffY: y, jumpBuffer: 0, vault: null,
+    eyeHeight: 1.65, airTime: 0, peakY: y, takeoffY: y, jumpBuffer: 0, vault: null, air: null,
   };
 }
 
@@ -52,7 +55,7 @@ function bigStorm(x: number, z: number): StormView {
 function view(tick: number, s: BotSelf, over: Partial<BotView> = {}): BotView {
   return {
     tick, time: tick * TICK_SECONDS, dt: TICK_SECONDS, island, self: s, players: [], loot: [], containers: [],
-    storm: bigStorm(s.move.x, s.move.z), downedTeammates: [], ...over,
+    storm: bigStorm(s.move.x, s.move.z), downedTeammates: [], zone: 'island', plane: null, ...over,
   };
 }
 
@@ -80,6 +83,65 @@ function enemy(id: string, x: number, z: number, team = 2, life: 'alive' | 'down
 }
 
 describe('bot brain', () => {
+  it('in the plane: waits for the doors, then jumps once near its chosen POI', () => {
+    const route = planPlaneRoute(island, 5);
+    for (const seed of [1, 2, 3]) {
+      const b = createBotBrain('bot-a', seed);
+      const s = self(0, 0);
+      s.move = createPlaneMove(island, route, 0);
+      let jumpedAt = -1;
+      for (let tick = 0; tick * TICK_SECONDS <= route.duration && jumpedAt < 0; tick++) {
+        const t = tick * TICK_SECONDS;
+        const inp = b.think(view(tick, s, { plane: { route, t } }));
+        if (inp.buttons & BTN.jump) jumpedAt = t;
+      }
+      expect(jumpedAt).toBeGreaterThanOrEqual(route.doorsOpen);
+      expect(jumpedAt).toBeLessThanOrEqual(route.ejectAt);
+      expect(b.debug().state).toBe('plane');
+    }
+  });
+
+  it('skydiving: steers toward its drop POI and dives when above it', () => {
+    const b = createBotBrain('bot-a', 4);
+    const route = planPlaneRoute(island, 5);
+    const s = self(0, 0);
+    s.move = createPlaneMove(island, route, route.doorsOpen + 2);
+    b.think(view(0, s, { plane: { route, t: route.doorsOpen + 2 } }));
+    const poi = island.pois.find(p => p.id === b.debug().poi)!;
+    expect(poi).toBeTruthy();
+    s.move.air = 'freefall';
+    const far = b.think(view(1, s));
+    expect(far.buttons & BTN.forward).toBeTruthy();
+    expect(b.debug().state).toBe('skydive');
+    s.move.x = poi.x; s.move.z = poi.z;
+    let pitch = 0;
+    for (let t = 2; t < 40; t++) pitch = b.think(view(t, s)).pitch;
+    expect(pitch).toBeLessThan(-1.2);
+  });
+
+  it('in the Gulag: ignores loot and the storm and fights the visible opponent', () => {
+    const arena = createGulagArena();
+    const b = createBotBrain('bot-a', 21, 0.8);
+    const s = self(0, 0, { weapon: 'ferret', rarity: 'solid', ammoInMag: 25, reserve: 75, slots: [{ weapon: 'ferret', rarity: 'solid' }, null] });
+    s.move = createMoveState(arena, -8, -12, Math.PI / 2);
+    const foeY = arena.surfaceAt(8, -12);
+    const foe: BotSeenPlayer = { id: 'g', team: 9, x: 8, y: foeY, z: -12, life: 'alive', visible: true };
+    const storm: StormView = { ...bigStorm(500, 500), radius: 10, nextRadius: 5 };
+    const loot: FloorLoot[] = [{ id: 1, x: -7, y: foeY, z: -12, item: { kind: 'plate', amount: 2 } }];
+    let fired = false;
+    for (let t = 0; t < 60; t++) {
+      const inp = b.think(view(t, s, { island: arena, zone: 'gulag', players: [foe], storm, loot }));
+      if (inp.buttons & BTN.fire) fired = true;
+      expect(inp.buttons & BTN.interact).toBe(0);
+    }
+    expect(fired).toBe(true);
+    expect(b.debug().state).toBe('duel');
+    // Out of sight: closes in instead of wandering.
+    const hidden = { ...foe, visible: false };
+    const inp = b.think(view(61, s, { island: arena, zone: 'gulag', players: [hidden], storm }));
+    expect(inp.buttons & (BTN.forward | BTN.left | BTN.right | BTN.back)).toBeTruthy();
+  });
+
   it('is deterministic per seed', () => {
     const run = (seed: number) => {
       const b = createBotBrain('bot-a', seed);

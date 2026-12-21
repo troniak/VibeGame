@@ -44,6 +44,8 @@ export interface PlayerFrameOptions {
 export interface PlayerFrameResult {
   /** HP lost to a hard landing this frame (0 if none). */
   fallDamage: number;
+  /** Metres dropped if the player landed this frame (0 otherwise), for the landing sound. */
+  landDrop: number;
   /** Mouse delta applied this frame (for viewmodel sway). */
   lookDx: number;
   lookDy: number;
@@ -166,7 +168,7 @@ export class Player {
     // Eye height eases between standing and crouched.
     this.eyeHeight = damp(this.eyeHeight, this.crouching ? CROUCH_EYE : STAND_EYE, 14, dt);
 
-    const result: PlayerFrameResult = { fallDamage: 0, lookDx: dx, lookDy: dy };
+    const result: PlayerFrameResult = { fallDamage: 0, landDrop: 0, lookDx: dx, lookDy: dy };
 
     // --- Vault animation in progress: it owns the position ---
     if (this.vault) {
@@ -232,7 +234,10 @@ export class Player {
 
     if (ny <= ground) {
       // Landing (or walking: snap down/up gentle slopes).
-      if (!this.grounded && !this.swimming) result.fallDamage = fallDamage(this.peakY - ground);
+      if (!this.grounded && !this.swimming) {
+        result.fallDamage = fallDamage(this.peakY - ground);
+        result.landDrop = Math.max(0, this.peakY - ground);
+      }
       ny = ground;
       this.vel.y = 0;
       this.grounded = true;

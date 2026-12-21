@@ -46,7 +46,7 @@ export async function makeSim(opts: SimOptions = {}): Promise<Sim> {
   const assets = { load: async () => {}, create: () => new THREE.Group(), hasModel: () => false, socket: () => null, rarityColor: () => 0xffffff };
   const ws = new WeaponSystem({
     scene, camera, island: { heightAt: () => -50, buildings: [] } as any, assets, inventory: inv,
-    events: { onHit() {}, onToast() {} },
+    events: { onHit() {}, onToast() {}, onSound() {} },
     targets: (opts.targets ?? { raycast: () => null }) as any,
     colliders: (opts.colliders ?? null) as any,
     settings: { sensitivity: 1, adsSensitivity: 1, fov: 80, invertY: false, showFps: false, volume: 1, quality: 'low' },

@@ -451,6 +451,8 @@ export class GameServer {
       conn.error('in-match', 'Leave your current match first.');
       return true;
     }
+    // A finished match (still lingering) doesn't block Play Again: detach from it.
+    if (live && conn.id !== null) live.humans.delete(conn.id);
     conn.matchId = null;
     return false;
   }
@@ -570,7 +572,7 @@ export class GameServer {
   private abortMatch(live: LiveMatch, wallNow: number): void {
     live.crashed = true;
     live.endedAt = wallNow;
-    const result: MatchResult = { placement: live.teams, kills: 0, winners: [], winnerNames: [], aborted: true };
+    const result: MatchResult = { placement: live.teams, kills: 0, winners: [], winnerNames: [], damageDealt: 0, survivalSeconds: 0, aborted: true };
     for (const pid of live.humans) {
       const conn = this.players.get(pid);
       if (!conn || conn.matchId !== live.match.id) continue;

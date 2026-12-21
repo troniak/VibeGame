@@ -45,7 +45,7 @@ export function validateLobbyConfig(c: unknown): LobbyConfig {
 }
 
 function quickPlayConfig(mode: Mode): LobbyConfig {
-  return { mode, maxPlayers: QUICK_PLAY_SIZE, bots: true, stormSpeed: 'normal', gulag: false, visibility: 'public' };
+  return { mode, maxPlayers: QUICK_PLAY_SIZE, bots: true, stormSpeed: 'normal', gulag: true, visibility: 'public' };
 }
 
 /** Default RNG for invite codes and bot names: crypto-backed so private invite codes can't be predicted. */

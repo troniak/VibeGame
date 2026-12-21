@@ -53,7 +53,7 @@ const VIS_OPTS: [LobbyConfig['visibility'], string][] = [['public', 'Public'], [
 /** "Duos · 25 players · Normal storm · Bots on". */
 export function describeConfig(c: LobbyConfig): string {
   const storm = STORM_OPTS.find(o => o[0] === c.stormSpeed)?.[1] ?? c.stormSpeed;
-  return `${c.mode === 'duos' ? 'Duos' : 'Solo'} · ${c.maxPlayers} players · ${storm} storm · Bots ${c.bots ? 'on' : 'off'}`;
+  return `${c.mode === 'duos' ? 'Duos' : 'Solo'} · ${c.maxPlayers} players · ${storm} storm · Bots ${c.bots ? 'on' : 'off'}${c.gulag ? ' · Gulag' : ''}`;
 }
 
 /** Quick play countdown line, e.g. "Launching in 23s · bots fill empty seats". */
@@ -443,7 +443,7 @@ export class LobbyScreen {
     opt('Players', 'maxPlayers', SIZE_OPTS);
     opt('Bots', 'bots', ONOFF);
     opt('Storm speed', 'stormSpeed', STORM_OPTS);
-    opt('Gulag', 'gulag', ONOFF, 'Phase 3');
+    opt('Gulag', 'gulag', ONOFF);
     opt('Visibility', 'visibility', VIS_OPTS);
     return form;
   }
@@ -455,7 +455,7 @@ export class LobbyScreen {
     card.style.width = '100%';
     card.append(el('h2', 'hz-card-title', 'Create lobby'));
     card.append(this.configForm(this.draft, true, c => { this.draft = c; }));
-    card.append(el('div', 'hz-browser-meta', 'Gulag (1v1 second chance) arrives in Phase 3; the setting is saved but has no effect yet.'));
+    card.append(el('div', 'hz-browser-meta', 'Gulag: your first elimination sends you to a 1v1. Win it to parachute back in (open until Circle 3).'));
     this.offlineHint = el('div', 'hz-offline-hint');
     card.append(this.offlineHint);
     const actions = el('div', 'hz-card-row');

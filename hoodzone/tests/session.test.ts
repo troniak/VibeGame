@@ -103,7 +103,7 @@ function makeSession(input: InputApi) {
     assets: {} as never,
     input,
     settings: { fov: 80 } as never,
-    events: { onHit: () => {}, onToast: () => {} },
+    events: { onHit: () => {}, onToast: () => {}, onSound: () => {} },
     spawn: { x: 10, z: 10 },
   });
 }

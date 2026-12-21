@@ -39,6 +39,8 @@ interface BotStats {
 interface RunOptions {
   /** Strip the fire button from every bot input: only the storm can end the match. */
   pacifist?: boolean;
+  /** The observer stays connected and sends idle inputs (rides the plane, is auto-ejected, lands, may visit the Gulag). */
+  live?: boolean;
 }
 
 function runMatch(config: LobbyConfig, botCount: number, seed: number, opts: RunOptions = {}) {
@@ -102,7 +104,8 @@ function runMatch(config: LobbyConfig, botCount: number, seed: number, opts: Run
     matchId: `sim-${seed}`, config, players, seed, clock,
     createBot: (id, botSeed) => wrap(createBotBrain(id, botSeed)),
   });
-  match.disconnect(OBSERVER);
+  if (!opts.live) match.disconnect(OBSERVER);
+  let seq = 0;
 
   const stormSeconds = stormDurationSeconds(config.stormSpeed);
   const limitTicks = Math.ceil((stormSeconds + 120) * TICK_RATE);
@@ -113,6 +116,7 @@ function runMatch(config: LobbyConfig, botCount: number, seed: number, opts: Run
   let maxStepMs = 0, totalStepMs = 0;
   for (let i = 0; i < limitTicks && !match.finished; i++) {
     now += 1000 / TICK_RATE;
+    if (opts.live) match.pushInputs(OBSERVER, [{ seq: ++seq, dt: 1 / TICK_RATE, buttons: 0, yaw: 0, pitch: -0.3, slot: 0, viewTick: match.tick }]);
     const t0 = performance.now();
     const out = match.step();
     const ms = performance.now() - t0;
@@ -215,8 +219,20 @@ describe('headless multi-bot match', () => {
     expect(r.seconds).toBeGreaterThan(r.stormSeconds - 40 * 0.45);
     expect(r.kills.filter(k => k.cause === 'storm').length).toBeGreaterThanOrEqual(15);
     expect(r.outsideEarly).toBeLessThan(0.02);
-    // With no one to shoot, bots loot, plate and heal.
-    expect(r.plated).toBeGreaterThanOrEqual(8);
+    // With no one to shoot, bots loot, plate and heal. Phase 3: bots spend their first 25-55 s on the plane and
+    // in the air, which is a big share of a blitz match's looting time, so fewer of them find plates than with
+    // the Phase 2 ground spawns (this seed: 5 of 16).
+    expect(r.plated).toBeGreaterThanOrEqual(4);
+  }, 180_000);
+
+  it('a Quick Play-style Solo match (plane start, Gulag on) with a connected human finishes', () => {
+    const config: LobbyConfig = { ...DEFAULT_LOBBY_CONFIG, mode: 'solo', maxPlayers: 25, stormSpeed: 'blitz', gulag: true };
+    const r = runMatch(config, 16, 77, { live: true });
+    expect(r.match.finished).toBe(true);
+    expect(r.result).not.toBeNull();
+    expect(r.result!.winners.length).toBe(1);
+    expect(r.result!.survivalSeconds).toBeGreaterThan(0);
+    expect(r.avgStepMs).toBeLessThan(5);
   }, 180_000);
 
   it('the same seed replays to the same winner', () => {

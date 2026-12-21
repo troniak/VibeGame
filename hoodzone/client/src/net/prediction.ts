@@ -35,8 +35,8 @@ export class Predictor {
   private pending: Pending[] = [];
   private opts: MoveOptions = { ...DEFAULT_MOVE_OPTIONS };
 
-  /** `props` must be the same collider set the server uses (buildPropColliders(island, loot.containers)). */
-  constructor(private readonly island: Island, initial?: MoveState, private readonly props: PropColliders | null = null) {
+  /** `props` must be the same collider set the server uses (buildPropColliders(island, loot.containers)); null in the Gulag. */
+  constructor(private island: Island, initial?: MoveState, private props: PropColliders | null = null) {
     this.state = initial ? copyMoveState({} as MoveState, initial) : createMoveState(island, 0, 0);
   }
 
@@ -112,7 +112,22 @@ export class Predictor {
     this.clearOffset();
   }
 
-  private clearOffset(): void {
+  /**
+   * Phase 3: move to another Island (the Gulag arena and back) and adopt the server state there.
+   * Pending inputs were predicted against the old Island, so they are dropped.
+   */
+  setIsland(island: Island, move: MoveState, ack = this.lastAck, props: PropColliders | null = null): void {
+    this.island = island;
+    this.props = props;
+    this.reset(move, ack);
+  }
+
+  get currentIsland(): Island {
+    return this.island;
+  }
+
+  /** Drop the visual correction (e.g. when the air phase changes and smoothing would look wrong). */
+  clearOffset(): void {
     this.renderOffset.x = this.renderOffset.y = this.renderOffset.z = 0;
   }
 }

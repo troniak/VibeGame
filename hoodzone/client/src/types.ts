@@ -9,6 +9,7 @@ import type * as THREE from 'three';
 import type { AmmoType, RarityId, WeaponId } from '../../shared/src/weapons';
 import type { Island } from '../../shared/src/island';
 import type { LootLayout } from '../../shared/src/loot';
+import type { AirPhase, GulagSelf, Zone } from '../../shared/src/protocol';
 
 // ---------- Settings (persisted by ui/settings.ts in localStorage 'hoodzone.settings') ----------
 export type Quality = 'low' | 'medium' | 'high';
@@ -21,7 +22,7 @@ export interface Settings {
   fov: number;
   invertY: boolean;
   showFps: boolean;
-  /** Master volume 0–1 (audio arrives in Phase 3). */
+  /** Master volume 0–1 (client/src/audio). */
   volume: number;
   quality: Quality;
 }
@@ -140,13 +141,52 @@ export interface HudState {
   /** Other players' positions for the map: teammates only. */
   teammates?: { x: number; z: number; name: string }[];
   teamsAlive?: number;
+  // ---- Phase 3 (online matches only) ----
+  /** Plane / freefall / parachute HUD; null on foot. */
+  air?: {
+    phase: AirPhase;
+    /** Metres above the ground below. */
+    altitude: number;
+    /** Horizontal and vertical speed, m/s (vertical: + = falling). */
+    speed: number;
+    fallSpeed: number;
+    /** Plane only: seconds until the doors open (0 = open) and until the automatic ejection. */
+    doorsIn: number;
+    ejectIn: number;
+    /** Freefall only: Space opens the parachute now. */
+    canDeploy: boolean;
+  } | null;
+  zone?: Zone;
+  gulag?: GulagSelf | null;
+  gulagOpen?: boolean;
 }
+
+/**
+ * Phase 3 sound cues, played by client/src/audio. Sessions emit them through GameEvents.onSound; positions
+ * are world metres (omitted = non-positional, e.g. your own gun). Continuous beds (plane engine, wind,
+ * parachute flap, storm hum) and footsteps are derived by the audio module from HudState every frame.
+ */
+export type SoundCue =
+  | { kind: 'fire'; weapon: WeaponId; local: boolean; x?: number; y?: number; z?: number }
+  | { kind: 'reload'; weapon: WeaponId }
+  /** Your shot connected (hitmarker / headshot / armor crack / armor break / kill). */
+  | { kind: 'hit'; hit: HitKind }
+  | { kind: 'hurt' }
+  | { kind: 'pickup' }
+  | { kind: 'plate' }
+  | { kind: 'medkit' }
+  | { kind: 'eject' }
+  | { kind: 'deploy' }
+  | { kind: 'land' }
+  | { kind: 'ui'; ui: 'click' | 'countdown' | 'go' | 'victory' | 'defeat' | 'gulag-win' | 'gulag-lose' };
 
 export type HitKind = 'body' | 'head' | 'armor' | 'armor-break' | 'kill';
 
 export interface GameEvents {
   onHit(kind: HitKind): void;
   onToast(text: string): void;
+  /** Phase 3: a sound to play (see SoundCue). */
+  onSound(cue: SoundCue): void;
 }
 
 // ---------- Game session ----------

@@ -2,16 +2,25 @@
  * The authoritative HoodZone match on Kestrel Isle: a fixed 30 Hz tick that turns queued human inputs and
  * bot decisions into movement, lag-compensated combat, survival (plates, medkits, Duos DBNO and revives),
  * the storm and loot, then builds one snapshot per human. Deterministic for the same seed and inputs.
+ *
+ * Phase 3:
+ *  - Everyone starts aboard the transport plane (MatchStart.plane). Riders follow planeAt(); Space after
+ *    doorsOpen jumps out (eject); everyone left is ejected at ejectAt. Riders are invisible, can't be hit and
+ *    ignore the storm. Nobody airborne can fire, reload, plate, heal, interact or revive.
+ *  - Stats: damageDealt (hp + armor removed from enemies, Gulag included) and survivalSeconds.
+ *  - The Gulag (config.gulag): a human's first full elimination while the Gulag is open queues them for a
+ *    1v1 in the arena (its own Island). Every round is its own "space": players only see, hit and block
+ *    players in the same space (0 = Kestrel Isle, n > 0 = Gulag round n, -1 = waiting in the queue).
  */
 import { DEFAULT_ISLAND, createIsland, type Island } from '../../../shared/src/island';
 import { generateLoot, type FloorLoot, type LootContainer } from '../../../shared/src/loot';
 import { createRng } from '../../../shared/src/rng';
-import { WEAPONS, damageAt, type RarityId, type WeaponId } from '../../../shared/src/weapons';
+import { WEAPONS, damageAt, magazineSize, type RarityId, type WeaponId } from '../../../shared/src/weapons';
 import {
   BTN, DOWNED_SPEED_SCALE, REVIVE_RANGE, TICK_RATE, TICK_SECONDS,
-  type Arsenal, type DamageKind, type EntitySnap, type Hitbox, type LobbyConfig, type MatchEvent, type MatchResult,
-  type MatchStart, type MoveOptions, type MoveState, type PlayerInput, type Snapshot, type StormPlan, type StormView,
-  type Vec3, type Vitals,
+  type Arsenal, type DamageKind, type EntitySnap, type GulagSelf, type GulagState, type Hitbox, type LobbyConfig,
+  type MatchEvent, type MatchResult, type MatchStart, type MoveOptions, type MoveState, type PlaneRoute, type PlayerInput,
+  type Snapshot, type StormPlan, type StormView, type Vec3, type Vitals, type Zone,
 } from '../../../shared/src/protocol';
 import { createMoveState, eyePosition, stepMove } from '../../../shared/src/movement';
 import { buildPropColliders, type PropColliders } from '../../../shared/src/colliders';
@@ -24,17 +33,30 @@ import { inStorm, planStorm, stormAt } from '../../../shared/src/storm';
 import {
   cancelChannel, createVitals, eliminate, hit, revive, startChannel, stormTick, tickChannel, tickDowned,
 } from '../../../shared/src/survival';
+import { createPlaneMove, createRedeployMove, eject, planPlaneRoute, planeAt } from '../../../shared/src/drop';
+import {
+  GULAG_BOT_WAIT, GULAG_COUNTDOWN, GULAG_RESULT_SECONDS, GULAG_ROUND_SECONDS, GULAG_SPAWNS, GulagQueue,
+  createGulagArena, gulagLoadout, gulagOpen,
+} from '../../../shared/src/gulag';
 import type {
   BotBrain, BotSeenPlayer, BotView, Clock, MatchApi, MatchOptions, MatchOutput, MatchPlayerSpec,
 } from '../contracts';
 import { LootState } from './lootState';
-import { pickTeamSpawns } from './spawns';
 
 // ---------- Tuning ----------
 const MAX_INPUTS_PER_TICK = 10;
 const MAX_BATCH = 64;
 const MAX_QUEUE = 120;
 const DISCONNECT_GRACE_TICKS = 60 * TICK_RATE;
+/**
+ * A connected human in freefall / under the parachute whose inputs stop arriving for longer than this keeps
+ * falling on idle inputs (else they would hang in mid-air). The simulated time is owed back from the next
+ * real inputs if they turn out to be a delayed backlog (MatchPlayer.airIdleDebt), so a late burst doesn't make
+ * them fall twice.
+ */
+const AIR_IDLE_TICKS = Math.ceil(0.25 * TICK_RATE);
+/** Input time per tick (s) above which a batch counts as a delayed backlog (repays airIdleDebt). */
+const AIR_LIVE_BATCH = 1.5 * TICK_SECONDS;
 const VIEW_RADIUS = 400;
 const BOT_SIGHT = 150;
 const BOT_LOOT_RADIUS = 60;
@@ -45,6 +67,17 @@ const BOT_VIS_EVERY = 3;
 const CHANNEL_SPEED = 0.55;
 const MAX_PITCH = 1.55;
 const VALID_BUTTONS = 0x1fff;
+/** Space ids: Kestrel Isle, and the Gulag waiting room (queued players watch the oldest round). */
+const ISLAND_SPACE = 0;
+const QUEUE_SPACE = -1;
+/** Queued players' camera: this high above the arena floor. */
+const GALLERY_HEIGHT = 9;
+/** Teams of fall-back Gulag bots (never in teamOrder, so they count for nothing). */
+const GULAG_BOT_TEAM_BASE = -1000;
+/** A storm view that never hurts (bots in the arena). */
+const ARENA_STORM: StormView = {
+  circle: 0, closing: false, x: 0, z: 0, radius: 1e4, nextX: 0, nextZ: 0, nextRadius: 1e4, phaseRemaining: 0, damagePerSecond: 0,
+};
 /**
  * Simulated seconds a human may bank for network bursts. Each tick adds TICK_SECONDS; each applied input spends
  * its dt (clipped to what is left), so a client can't run its movement, fire rate or channels faster than real time.
@@ -52,6 +85,25 @@ const VALID_BUTTONS = 0x1fff;
 const MAX_INPUT_BUDGET = 0.5;
 
 type Cause = 'weapon' | 'storm' | 'bleed' | 'fall' | 'disconnect';
+
+interface GulagRound {
+  id: number;
+  a: MatchPlayer;
+  b: MatchPlayer;
+  phase: 'countdown' | 'fighting' | 'result';
+  /** Match time when the current phase ends. */
+  until: number;
+  /** Damage dealt this round by a / b (timeout tie-break). */
+  dmgA: number;
+  dmgB: number;
+}
+
+interface GulagStatus {
+  state: GulagState;
+  round: GulagRound | null;
+  /** Match time when the state ends (countdown / fight / banner); 0 while queued. */
+  until: number;
+}
 
 /** Internal per-player state. Exposed read-only through Match.inspect() for tests and tooling. */
 export interface MatchPlayer {
@@ -68,9 +120,25 @@ export interface MatchPlayer {
   /** Last input seq applied (SelfSnap.ack). */
   ack: number;
   brain: BotBrain | null;
+  /** Which Island this player is in, and the finer-grained space (0 island, n Gulag round n, -1 queue). */
+  zone: Zone;
+  space: number;
+  /** A fall-back Gulag bot: exists only in the arena, counts for nothing. */
+  temp: boolean;
+  /** Already been to the Gulag this match. */
+  gulagUsed: boolean;
+  gulag: GulagStatus | null;
+  /** hp + armor removed from enemies (Gulag included). */
+  damageDealt: number;
+  /** Match seconds of the final elimination, else null. */
+  eliminatedAt: number | null;
   // internals
   queue: PlayerInput[];
   lastQueued: number;
+  /** Tick when queued inputs were last applied. */
+  lastInputTick: number;
+  /** Seconds of idle air steps applied while inputs were missing; taken off the next real inputs' dt. */
+  airIdleDebt: number;
   /** Seconds of simulation this human may still spend on inputs (see MAX_INPUT_BUDGET). */
   budget: number;
   prevButtons: number;
@@ -104,8 +172,17 @@ export function sanitizeInput(raw: unknown): PlayerInput | null {
 }
 
 const isDead = (p: MatchPlayer) => p.vitals.life === 'dead';
+/** In freefall or under the parachute (the plane itself is driven by the match). */
+const falling = (m: MoveState) => m.air === 'freefall' || m.air === 'parachute';
 const copyMove = (m: MoveState): MoveState => ({ ...m, vault: m.vault ? { ...m.vault } : null });
 const copyVitals = (v: Vitals): Vitals => ({ ...v, channel: v.channel ? { ...v.channel } : null });
+/** Still in the match for placement: up, or on the way through the Gulag. */
+const standing = (p: MatchPlayer) => !p.temp && (p.vitals.life !== 'dead' || (p.gulag !== null && p.gulag.state !== 'lost'));
+/** Up (alive or downed) on Kestrel Isle. */
+const onIsland = (p: MatchPlayer) => p.space === ISLAND_SPACE && p.vitals.life !== 'dead';
+/** Frozen in the arena (countdown or result banner): looks around, nothing else. */
+const frozen = (p: MatchPlayer) => p.gulag !== null && p.gulag.state !== 'fighting';
+const zeroAmmo = (a: Arsenal) => { for (const k of Object.keys(a.ammo) as (keyof Arsenal['ammo'])[]) a.ammo[k] = 0; };
 
 export class Match implements MatchApi {
   readonly id: string;
@@ -114,12 +191,13 @@ export class Match implements MatchApi {
   /** Trees, rocks and crates: block movement and shots exactly as client prediction / practice see them. */
   readonly props: PropColliders;
   readonly config: LobbyConfig;
+  readonly plane: PlaneRoute;
   private readonly seed: number;
   private readonly clock: Clock;
   private readonly rng: () => number;
+  private readonly createBot: MatchOptions['createBot'];
   private readonly players: MatchPlayer[] = [];
   private readonly humans: MatchPlayer[] = [];
-  private readonly bots: MatchPlayer[] = [];
   private readonly byId = new Map<string, MatchPlayer>();
   private readonly teams = new Map<number, MatchPlayer[]>();
   private readonly teamOrder: number[] = [];
@@ -132,18 +210,29 @@ export class Match implements MatchApi {
   private storm: StormView;
   private _tick = 0;
   private _finished = false;
-  /** Bot line-of-sight cache: [botIndex * n + targetIndex] = 0 unknown, 1 hidden, 2 visible. */
+  /** Match seconds of the current tick. */
+  private time = 0;
+  /** Bot line-of-sight cache: [botIndex * visN + targetIndex] = 0 unknown, 1 hidden, 2 visible. */
   private readonly vis: Uint8Array;
+  private readonly visN: number;
   private readonly scratchFloor: FloorLoot[] = [];
   private readonly scratchContainers: LootContainer[] = [];
+  // Gulag
+  private readonly arena: Island | null;
+  private readonly gulagQueue = new GulagQueue();
+  private readonly rounds: GulagRound[] = [];
+  private gulagIsOpen: boolean;
+  private roundCounter = 0;
+  private gulagBotCounter = 0;
 
   constructor(opts: MatchOptions) {
     this.id = opts.matchId;
     this.config = opts.config;
     this.seed = opts.seed >>> 0;
     this.clock = opts.clock;
+    this.createBot = opts.createBot;
     this.rng = createRng(this.seed ^ 0x9e3779b9);
-    // Kestrel Isle is a fixed map (the client builds it once at boot); opts.seed varies spawns, storm and rng only.
+    // Kestrel Isle is a fixed map (the client builds it once at boot); opts.seed varies the plane, storm and rng only.
     this.island = createIsland({ seed: DEFAULT_ISLAND.seed, size: opts.islandSize ?? DEFAULT_ISLAND.size });
     const layout = generateLoot(this.island);
     this.initialLootCount = layout.floor.length;
@@ -152,40 +241,49 @@ export class Match implements MatchApi {
     this.props = buildPropColliders(this.island, layout.containers);
     this.stormPlan = planStorm(this.island, opts.seed, opts.config.stormSpeed);
     this.storm = stormAt(this.stormPlan, 0);
+    this.plane = planPlaneRoute(this.island, opts.seed);
     this.specs = opts.players.map(p => ({ ...p }));
+    this.arena = opts.config.gulag ? createGulagArena() : null;
+    this.gulagIsOpen = !!opts.config.gulag && gulagOpen(this.stormPlan, 0);
 
     // Teams in first-appearance order.
     for (const spec of opts.players) {
       if (!this.teams.has(spec.team)) { this.teams.set(spec.team, []); this.teamOrder.push(spec.team); }
     }
-    const spawns = pickTeamSpawns(this.island, this.teamOrder.map(t => opts.players.filter(p => p.team === t).length), this.rng);
-    const teamFill = new Map<number, number>();
     opts.players.forEach((spec, index) => {
-      const ti = this.teamOrder.indexOf(spec.team);
-      const k = teamFill.get(spec.team) ?? 0;
-      teamFill.set(spec.team, k + 1);
-      const sp = spawns[ti][k];
       const botSeed = Math.floor(this.rng() * 0xffffffff) >>> 0;
-      const p: MatchPlayer = {
-        id: spec.id, name: spec.name, team: spec.team, bot: spec.bot, index,
-        move: createMoveState(this.island, sp.x, sp.z, sp.yaw),
-        vitals: createVitals(),
-        arsenal: createArsenal(),
-        kills: 0,
-        connected: !spec.bot,
-        ack: 0,
-        brain: spec.bot ? opts.createBot(spec.id, botSeed) : null,
-        queue: [], lastQueued: -1, budget: MAX_INPUT_BUDGET / 2, prevButtons: 0, fired: false, disconnectedTick: 0,
-        downedBy: null, downedWeapon: null, downedCause: null, out: false, events: [],
-      };
+      const brain = spec.bot ? opts.createBot(spec.id, botSeed) : null;
+      const p = this.newPlayer(spec, index, createPlaneMove(this.island, this.plane, 0), brain);
       this.players.push(p);
       this.byId.set(p.id, p);
       this.teams.get(p.team)!.push(p);
-      if (p.bot) this.bots.push(p);
-      else { this.humans.push(p); this.loot.track(p.id); }
+      if (!p.bot) { this.humans.push(p); this.loot.track(p.id); }
     });
-    this.vis = new Uint8Array(this.players.length * this.players.length);
+    this.visN = this.players.length;
+    this.vis = new Uint8Array(this.visN * this.visN);
     this.history.record(0, this.hitboxes());
+  }
+
+  /** Static props (trees, rocks, crates) collide on Kestrel Isle only; the Gulag arena has none. */
+  private propsOf(p: MatchPlayer): PropColliders | null {
+    return p.space === ISLAND_SPACE ? this.props : null;
+  }
+
+  private newPlayer(spec: MatchPlayerSpec, index: number, move: MoveState, brain: BotBrain | null): MatchPlayer {
+    return {
+      id: spec.id, name: spec.name, team: spec.team, bot: spec.bot, index,
+      move,
+      vitals: createVitals(),
+      arsenal: createArsenal(),
+      kills: 0,
+      connected: !spec.bot,
+      ack: 0,
+      brain,
+      zone: 'island', space: ISLAND_SPACE, temp: false, gulagUsed: false, gulag: null,
+      damageDealt: 0, eliminatedAt: null,
+      queue: [], lastQueued: -1, budget: MAX_INPUT_BUDGET / 2, lastInputTick: 0, airIdleDebt: 0, prevButtons: 0, fired: false, disconnectedTick: 0,
+      downedBy: null, downedWeapon: null, downedCause: null, out: false, events: [],
+    };
   }
 
   get tick(): number { return this._tick; }
@@ -193,6 +291,9 @@ export class Match implements MatchApi {
 
   /** Internal state of a player (read-only use; tests may adjust it to stage situations). */
   inspect(playerId: string): MatchPlayer | undefined { return this.byId.get(playerId); }
+
+  /** The Gulag arena Island (null when config.gulag is off). */
+  get gulagArena(): Island | null { return this.arena; }
 
   startFor(playerId: string): MatchStart {
     const p = this.byId.get(playerId);
@@ -206,6 +307,7 @@ export class Match implements MatchApi {
       tickRate: TICK_RATE,
       lootCount: this.initialLootCount,
       players: this.specs.map(s => ({ id: s.id, name: s.name, team: s.team, bot: s.bot })),
+      plane: { ...this.plane },
     };
   }
 
@@ -242,13 +344,34 @@ export class Match implements MatchApi {
     if (this._finished) return { snapshots: [], results: null };
     const t = ++this._tick;
     const time = t * TICK_SECONDS;
+    this.time = time;
     this.storm = stormAt(this.stormPlan, time);
     for (const p of this.players) p.fired = false;
+
+    // 0. Gulag closing; plane riders follow the plane.
+    this.checkGulagClosing(time);
+    const planePos = planeAt(this.plane, time);
+    const flying = time < this.plane.duration;
+    const fx = flying ? Math.sin(this.plane.yaw) * this.plane.speed : 0;
+    const fz = flying ? -Math.cos(this.plane.yaw) * this.plane.speed : 0;
+    for (const p of this.players) {
+      if (p.move.air !== 'plane') continue;
+      const m = p.move;
+      m.x = planePos.x; m.y = planePos.y; m.z = planePos.z; m.peakY = m.y;
+      m.vx = fx; m.vy = 0; m.vz = fz;
+    }
 
     // 1. Inputs.
     for (const p of this.players) {
       if (p.vitals.life === 'dead') {
         if (p.queue.length) { p.ack = p.queue[p.queue.length - 1].seq; p.queue.length = 0; }
+        continue;
+      }
+      if (frozen(p)) {
+        // Countdown / result banner: look around, nothing else.
+        const last = p.queue.length ? p.queue[p.queue.length - 1] : null;
+        if (last) { p.ack = last.seq; p.move.yaw = last.yaw; p.move.pitch = last.pitch; p.queue.length = 0; }
+        p.prevButtons = 0;
         continue;
       }
       if (p.bot) {
@@ -260,24 +383,52 @@ export class Match implements MatchApi {
         this.applyInput(p, this.idleInput(p, t), t - 1);
       } else {
         p.budget = Math.min(MAX_INPUT_BUDGET, p.budget + TICK_SECONDS);
+        if (p.queue.length) {
+        p.lastInputTick = t;
         const n = Math.min(MAX_INPUTS_PER_TICK, p.queue.length);
+        let batch = 0;
         for (let i = 0; i < n; i++) {
-          const inp = p.queue[i];
+          let inp = p.queue[i];
           p.ack = inp.seq;
-          if (isDead(p)) continue; // may change mid-batch
+          if (isDead(p) || frozen(p)) continue; // may change mid-batch
+          batch += inp.dt;
+          // Only a backlog (more than a tick and a half of input time at once: the inputs were held up in the
+          // network) repays idle air time; a client that simply stopped (hidden tab) resumes normally.
+          if (p.airIdleDebt > 0 && batch > AIR_LIVE_BATCH) {
+            if (falling(p.move)) {
+              // Time already simulated on idle inputs: keep the buttons and look, not the elapsed time.
+              const owed = Math.min(p.airIdleDebt, inp.dt);
+              p.airIdleDebt -= owed;
+              inp = { ...inp, dt: inp.dt - owed };
+            } else p.airIdleDebt = 0;
+          }
+          // Input-time budget: a client can't simulate faster than real time.
           inp.dt = Math.min(inp.dt, p.budget);
           p.budget -= inp.dt;
           this.applyInput(p, inp, clampViewTick(t, inp.viewTick));
         }
+        if (batch <= AIR_LIVE_BATCH) p.airIdleDebt = 0;
         p.queue.splice(0, n);
+        } else if (falling(p.move) && t - p.lastInputTick > AIR_IDLE_TICKS) {
+          // Inputs stopped arriving mid-air: keep falling (steering released). Repaid through airIdleDebt,
+          // so this does not spend the input budget.
+          this.applyInput(p, this.idleInput(p, t), t - 1);
+          p.airIdleDebt += TICK_SECONDS;
+        }
       }
     }
 
-    // 2. Storm (HP only, alive players outside the safe zone).
+    // 1b. Everyone still aboard jumps at ejectAt.
+    if (time >= this.plane.ejectAt) {
+      for (const p of this.players) if (p.move.air === 'plane') eject(p.move, this.plane);
+    }
+
+    // 2. Storm (HP only, alive players on the island outside the safe zone; not aboard the plane).
     const dps = this.storm.damagePerSecond;
     if (dps > 0) {
       for (const p of this.players) {
-        if (p.vitals.life !== 'alive' || !inStorm(this.storm, p.move.x, p.move.z)) continue;
+        if (p.vitals.life !== 'alive' || p.space !== ISLAND_SPACE || p.move.air === 'plane') continue;
+        if (!inStorm(this.storm, p.move.x, p.move.z)) continue;
         const kind = stormTick(p.vitals, dps, TICK_SECONDS, this.canBeDowned(p));
         if (kind === 'down') this.onDowned(p, null, null, 'storm');
         else if (kind === 'kill') this.eliminatePlayer(p, 'storm', null, null);
@@ -294,28 +445,37 @@ export class Match implements MatchApi {
         }
         if (tickDowned(v, TICK_SECONDS)) this.eliminatePlayer(p, 'bleed', p.downedBy, p.downedWeapon);
       }
-      if (!p.bot && !p.connected && v.life !== 'dead' && t - p.disconnectedTick >= DISCONNECT_GRACE_TICKS) {
+      if (!p.bot && !p.connected && v.life !== 'dead' && !p.gulag && t - p.disconnectedTick >= DISCONNECT_GRACE_TICKS) {
         this.eliminatePlayer(p, 'disconnect', null, null);
       }
     }
 
+    // 3b. Gulag pairing and rounds.
+    if (this.arena) this.stepGulag(time);
+
     // 4. History + snapshots.
     this.history.record(t, this.hitboxes());
     let alive = 0;
-    for (const p of this.players) if (p.vitals.life !== 'dead') alive++;
+    for (const p of this.players) if (standing(p)) alive++;
     const teamsAlive = this.teamsIn();
     const now = this.clock.now();
+    const planeT = time <= this.plane.duration ? time : null;
     const snapshots: MatchOutput['snapshots'] = [];
     for (const h of this.humans) {
-      snapshots.push({ playerId: h.id, snap: this.snapshotFor(h, t, now, alive, teamsAlive) });
+      snapshots.push({ playerId: h.id, snap: this.snapshotFor(h, t, now, alive, teamsAlive, planeT) });
       h.events = [];
     }
 
-    // 5. End.
+    // 5. End: at most one team still has anyone up on Kestrel Isle.
     let results: MatchOutput['results'] = null;
-    if (teamsAlive <= 1) {
+    if (this.teamsOnIsland() <= 1) {
       this._finished = true;
-      for (const team of this.teamOrder) if (!this.placements.has(team)) this.placements.set(team, 1);
+      // Unplaced teams: the one on the island first, then those still in the Gulag (team order).
+      const unplaced = this.teamOrder.filter(team => !this.placements.has(team));
+      const islandTeams = unplaced.filter(team => this.teams.get(team)!.some(onIsland));
+      const rest = unplaced.filter(team => !islandTeams.includes(team));
+      let place = 1;
+      for (const team of [...islandTeams, ...rest]) this.placements.set(team, place++);
       const winTeam = this.teamOrder.find(team => this.placements.get(team) === 1);
       const winners = winTeam === undefined ? [] : this.teams.get(winTeam)!;
       results = this.humans.map(h => ({
@@ -325,6 +485,8 @@ export class Match implements MatchApi {
           kills: h.kills,
           winners: winners.map(w => w.id),
           winnerNames: winners.map(w => w.name),
+          damageDealt: Math.round(h.damageDealt),
+          survivalSeconds: Math.round((h.eliminatedAt ?? time) * 10) / 10,
         } satisfies MatchResult,
       }));
     }
@@ -338,6 +500,10 @@ export class Match implements MatchApi {
     return { seq: p.ack, dt: TICK_SECONDS, buttons: 0, yaw: p.move.yaw, pitch: p.move.pitch, slot: p.arsenal.active, viewTick: t };
   }
 
+  private islandOf(p: MatchPlayer): Island {
+    return p.zone === 'gulag' && this.arena ? this.arena : this.island;
+  }
+
   private applyInput(p: MatchPlayer, input: PlayerInput, rewindTick: number): void {
     const v = p.vitals;
     if (v.life === 'dead') return;
@@ -347,6 +513,19 @@ export class Match implements MatchApi {
     const held = (b: number) => (btn & b) !== 0;
     const pressed = (b: number) => (btn & b) !== 0 && (prev & b) === 0;
     const downed = v.life === 'downed';
+    const m = p.move;
+
+    // --- Airborne: aboard the plane, freefall, parachute. Steering only. ---
+    if (m.air !== null) {
+      if (v.channel) this.cancelChannelOf(p);
+      if (m.air === 'plane') {
+        m.yaw = input.yaw; m.pitch = input.pitch;
+        if (pressed(BTN.jump) && this.time >= this.plane.doorsOpen) eject(m, this.plane);
+        return;
+      }
+      stepMove(this.islandOf(p), m, input, { ads: false, speedScale: 1, canSprint: false });
+      return;
+    }
 
     // --- Channels (alive only) ---
     if (!downed) {
@@ -401,8 +580,8 @@ export class Match implements MatchApi {
     const opts: MoveOptions = downed
       ? { ads: false, speedScale: DOWNED_SPEED_SCALE, canSprint: false }
       : { ads: held(BTN.ads), speedScale: channelling ? CHANNEL_SPEED : 1, canSprint: !channelling };
-    const { fallDamage } = stepMove(this.island, p.move, input, opts, this.props);
-    if (fallDamage > 0 && v.life === 'alive') {
+    const { fallDamage } = stepMove(this.islandOf(p), m, input, opts, this.propsOf(p));
+    if (fallDamage > 0 && v.life === 'alive' && p.space === ISLAND_SPACE) {
       const kind = stormTick(v, fallDamage, 1, this.canBeDowned(p));
       if (kind === 'down') this.onDowned(p, null, null, 'fall');
       else if (kind === 'kill') { this.eliminatePlayer(p, 'fall', null, null); return; }
@@ -412,7 +591,6 @@ export class Match implements MatchApi {
     // --- Weapons ---
     const a = p.arsenal;
     const bloom = a.bloom;
-    const m = p.move;
     const activeBefore = a.active;
     const reloadingBefore = a.reloading > 0;
     // No shooting mid-vault (Phase 1: fire is skipped while player.vaulting). The automatic reload of an
@@ -453,15 +631,16 @@ export class Match implements MatchApi {
     const dirs = shotDirections(def, p.move.yaw, p.move.pitch, spreadDeg, this.rng);
     const boxes = this.history.at(rewindTick).filter(b => {
       const q = this.byId.get(b.id);
-      return !!q && q.team !== p.team && q.vitals.life !== 'dead';
+      return !!q && q.space === p.space && q.team !== p.team && q.vitals.life !== 'dead';
     });
+    const world = this.islandOf(p);
     const victims: MatchPlayer[] = [];
     const dmg: number[] = [];
     const head: boolean[] = [];
     for (let i = 0; i < dirs.length; i++) {
       const dir = dirs[i];
-      const world = raycastWorld(this.island, eye, dir, def.maxRange, this.props);
-      const range = world ?? def.maxRange;
+      const wall = raycastWorld(world, eye, dir, def.maxRange, this.propsOf(p));
+      const range = wall ?? def.maxRange;
       const h = boxes.length ? raycastHitboxes(eye, dir, range, boxes, p.id) : null;
       if (i === 0) {
         const d = h ? h.distance : range;
@@ -483,16 +662,29 @@ export class Match implements MatchApi {
 
   private damage(shooter: MatchPlayer, victim: MatchPlayer, amount: number, headshot: boolean, weapon: WeaponId): void {
     if (victim.vitals.life === 'dead') return;
+    const before = victim.vitals.life === 'alive' ? victim.vitals.hp + victim.vitals.armor : 0;
     let kind: DamageKind = hit(victim.vitals, amount, this.canBeDowned(victim));
+    const after = victim.vitals.life === 'alive' ? victim.vitals.hp + victim.vitals.armor : 0;
+    const dealt = Math.max(0, before - after);
+    if (victim.team !== shooter.team) {
+      shooter.damageDealt += dealt;
+      const round = victim.gulag?.round;
+      if (round) { if (round.a === shooter) round.dmgA += dealt; else if (round.b === shooter) round.dmgB += dealt; }
+    }
     if (kind === 'body' && headshot) kind = 'head';
     // Only humans' event buffers are drained (per snapshot); bots would just accumulate these.
     if (!shooter.bot) shooter.events.push({ type: 'hit', target: victim.id, kind, amount });
     if (!victim.bot) victim.events.push({ type: 'damaged', amount, fromX: shooter.move.x, fromZ: shooter.move.z });
+    if (victim.gulag?.round && victim.gulag.state === 'fighting') {
+      if (kind === 'kill' || kind === 'down') this.endRound(victim.gulag.round, shooter, [victim]);
+      return;
+    }
     if (kind === 'down') this.onDowned(victim, shooter.id, weapon, 'weapon');
     else if (kind === 'kill') this.eliminatePlayer(victim, 'weapon', shooter.id, weapon);
   }
 
   private interact(p: MatchPlayer): void {
+    if (p.space !== ISLAND_SPACE) return; // no loot in the arena
     const m = p.move;
     const eye = eyePosition(m);
     const cp = Math.cos(m.pitch);
@@ -539,7 +731,7 @@ export class Match implements MatchApi {
   private reviveTarget(p: MatchPlayer): MatchPlayer | null {
     let best: MatchPlayer | null = null, bestD = REVIVE_RANGE * REVIVE_RANGE;
     for (const q of this.teams.get(p.team)!) {
-      if (q === p || q.vitals.life !== 'downed' || q.vitals.revivedBy) continue;
+      if (q === p || q.vitals.life !== 'downed' || q.vitals.revivedBy || q.space !== p.space) continue;
       const d = this.dist2(p, q);
       if (d <= bestD) { bestD = d; best = q; }
     }
@@ -555,10 +747,10 @@ export class Match implements MatchApi {
     cancelChannel(p.vitals);
   }
 
-  /** Duos only, and only while a teammate is still up (alive, not downed). */
+  /** Duos only, on the island, and only while a teammate is still up there (alive, not downed). */
   private canBeDowned(p: MatchPlayer): boolean {
-    if (this.config.mode !== 'duos') return false;
-    for (const q of this.teams.get(p.team)!) if (q !== p && q.vitals.life === 'alive') return true;
+    if (this.config.mode !== 'duos' || p.space !== ISLAND_SPACE) return false;
+    for (const q of this.teams.get(p.team)!) if (q !== p && q.vitals.life === 'alive' && q.space === ISLAND_SPACE) return true;
     return false;
   }
 
@@ -578,7 +770,7 @@ export class Match implements MatchApi {
     const drops = deathDrops(p.arsenal, p.vitals);
     if (drops.length) this.loot.scatter(drops, p.move.x, p.move.y, p.move.z, this.rng() * Math.PI * 2);
     p.arsenal.slots = [null, null];
-    for (const k of Object.keys(p.arsenal.ammo) as (keyof Arsenal['ammo'])[]) p.arsenal.ammo[k] = 0;
+    zeroAmmo(p.arsenal);
     p.vitals.plates = 0; p.vitals.medkits = 0;
 
     const killer = killerId ? this.byId.get(killerId) : undefined;
@@ -586,23 +778,250 @@ export class Match implements MatchApi {
     if (cause === 'disconnect') this.broadcast({ type: 'toast', text: `${p.name} left the match` });
     else this.broadcast({ type: 'kill', killer: killer && killer !== p ? killer.id : null, victim: p.id, weapon, cause });
 
+    if (cause !== 'disconnect' && this.canGoToGulag(p)) this.sendToGulag(p);
+    else p.eliminatedAt = this.time;
+
     const team = this.teams.get(p.team)!;
-    if (!team.some(m => m.vitals.life === 'alive')) {
+    if (!team.some(m => m.vitals.life === 'alive' && m.space === ISLAND_SPACE)) {
       for (const m of team) {
         if (m.vitals.life === 'downed') this.eliminatePlayer(m, m.downedCause === 'weapon' || !m.downedCause ? 'bleed' : m.downedCause, m.downedBy, m.downedWeapon);
       }
     }
-    if (!this.placements.has(p.team) && !team.some(m => m.vitals.life !== 'dead')) {
-      this.placements.set(p.team, this.teamsIn() + 1);
+    this.placeTeamIfOut(p.team);
+  }
+
+  /** Sets the team's placement once nobody on it is standing (up, or still on the way through the Gulag). */
+  private placeTeamIfOut(team: number): void {
+    if (this.placements.has(team) || !this.teamOrder.includes(team)) return;
+    if (this.teams.get(team)!.some(standing)) return;
+    this.placements.set(team, this.teamsIn() + 1);
+  }
+
+  /** Teams with anyone standing (for placement and Snapshot.teamsAlive). */
+  private teamsIn(): number {
+    let n = 0;
+    for (const team of this.teamOrder) if (this.teams.get(team)!.some(standing)) n++;
+    return n;
+  }
+
+  /** Teams with anyone up on Kestrel Isle (the match ends when this is ≤ 1). */
+  private teamsOnIsland(): number {
+    let n = 0;
+    for (const team of this.teamOrder) if (this.teams.get(team)!.some(onIsland)) n++;
+    return n;
+  }
+
+  // ======================================================================
+  // Gulag
+
+  private canGoToGulag(p: MatchPlayer): boolean {
+    return !!this.arena && this.gulagIsOpen && !p.bot && !p.temp && !p.gulagUsed && p.connected && p.space === ISLAND_SPACE;
+  }
+
+  /** The waiting room: a camera spot above the arena (queued players are out of play). */
+  private galleryMove(): MoveState {
+    const m = createMoveState(this.arena!, 0, GULAG_SPAWNS[0].z, Math.PI / 2);
+    m.y += GALLERY_HEIGHT;
+    m.peakY = m.y;
+    m.pitch = -0.5;
+    return m;
+  }
+
+  private sendToGulag(p: MatchPlayer): void {
+    p.gulagUsed = true;
+    p.gulag = { state: 'queued', round: null, until: 0 };
+    p.zone = 'gulag';
+    p.space = QUEUE_SPACE;
+    p.move = this.galleryMove();
+    p.prevButtons = 0;
+    this.gulagQueue.add(p.id, true, this.time);
+    this.toast(p, 'Sent to the Gulag: win the 1v1 to redeploy');
+  }
+
+  private checkGulagClosing(time: number): void {
+    if (!this.gulagIsOpen || !this.arena) return;
+    if (gulagOpen(this.stormPlan, time)) return;
+    this.gulagIsOpen = false;
+    this.broadcast({ type: 'toast', text: 'The Gulag is closed' });
+    for (const id of this.gulagQueue.clear()) {
+      const p = this.byId.get(id);
+      if (!p) continue;
+      p.gulag = { state: 'lost', round: null, until: time + GULAG_RESULT_SECONDS };
+      this.toast(p, 'The Gulag closed before you got a fight');
+      this.finalElimination(p);
     }
   }
 
-  private teamsIn(): number {
-    let n = 0;
-    for (const team of this.teamOrder) {
-      if (this.teams.get(team)!.some(m => m.vitals.life !== 'dead')) n++;
+  private stepGulag(time: number): void {
+    // Queued players who left: out for good.
+    for (const h of this.humans) {
+      if (!h.connected && h.gulag?.state === 'queued') {
+        this.gulagQueue.remove(h.id);
+        this.leaveGulag(h);
+        this.finalElimination(h);
+      }
     }
-    return n;
+    // New rounds.
+    if (this.gulagIsOpen) {
+      for (const pair of this.gulagQueue.take(time)) {
+        const a = this.byId.get(pair.a);
+        if (!a) continue;
+        const b = pair.b === null ? this.spawnGulagBot() : this.byId.get(pair.b);
+        if (b) this.startRound(a, b, time);
+      }
+    }
+    // Rounds.
+    for (let i = 0; i < this.rounds.length; i++) {
+      const r = this.rounds[i];
+      if (time < r.until) continue;
+      if (r.phase === 'countdown') {
+        r.phase = 'fighting';
+        r.until = time + GULAG_ROUND_SECONDS;
+        for (const p of [r.a, r.b]) { p.gulag = { state: 'fighting', round: r, until: r.until }; this.toast(p, 'Fight!'); }
+      } else if (r.phase === 'fighting') {
+        // Timeout: more hp + armor wins; tie → more damage dealt this round; else both lose.
+        const va = r.a.vitals.hp + r.a.vitals.armor, vb = r.b.vitals.hp + r.b.vitals.armor;
+        if (va !== vb) this.endRound(r, va > vb ? r.a : r.b, [va > vb ? r.b : r.a]);
+        else if (r.dmgA !== r.dmgB) this.endRound(r, r.dmgA > r.dmgB ? r.a : r.b, [r.dmgA > r.dmgB ? r.b : r.a]);
+        else this.endRound(r, null, [r.a, r.b]);
+      } else {
+        this.finishRound(r);
+        this.rounds.splice(i, 1);
+        i--;
+      }
+    }
+    // Closed-queue banners end: back to spectating on the island.
+    for (const h of this.humans) {
+      if (h.gulag?.state === 'lost' && h.gulag.round === null && time >= h.gulag.until) this.leaveGulag(h);
+    }
+  }
+
+  /** A fall-back opponent that exists only in the arena. */
+  private spawnGulagBot(): MatchPlayer {
+    const n = ++this.gulagBotCounter;
+    const id = `gulag-bot-${n}`;
+    const team = GULAG_BOT_TEAM_BASE - n;
+    const seed = Math.floor(this.rng() * 0xffffffff) >>> 0;
+    const spec: MatchPlayerSpec = { id, name: `Warden ${n}`, team, bot: true };
+    const p = this.newPlayer(spec, this.players.length, this.galleryMove(), this.createBot(id, seed));
+    p.temp = true;
+    p.gulagUsed = true;
+    this.players.push(p);
+    this.byId.set(id, p);
+    this.teams.set(team, [p]);
+    return p;
+  }
+
+  private removeGulagBot(p: MatchPlayer): void {
+    const i = this.players.indexOf(p);
+    if (i >= 0) this.players.splice(i, 1);
+    this.byId.delete(p.id);
+    this.teams.delete(p.team);
+  }
+
+  private startRound(a: MatchPlayer, b: MatchPlayer, time: number): void {
+    const r: GulagRound = { id: ++this.roundCounter, a, b, phase: 'countdown', until: time + GULAG_COUNTDOWN, dmgA: 0, dmgB: 0 };
+    this.rounds.push(r);
+    const kit = gulagLoadout(this.rng);
+    const def = WEAPONS[kit.weapon];
+    [a, b].forEach((p, k) => {
+      const sp = GULAG_SPAWNS[k];
+      p.zone = 'gulag';
+      p.space = r.id;
+      p.move = createMoveState(this.arena!, sp.x, sp.z, sp.yaw);
+      const v = createVitals();
+      v.armor = 0; v.plates = 0; v.medkits = 0;
+      p.vitals = v;
+      const ar = createArsenal();
+      zeroAmmo(ar);
+      ar.slots = [{ weapon: kit.weapon, rarity: kit.rarity, ammoInMag: magazineSize(def, kit.rarity) }, null];
+      ar.active = 0;
+      ar.ammo[def.ammo] = kit.ammo;
+      p.arsenal = ar;
+      p.gulag = { state: 'countdown', round: r, until: r.until };
+      p.prevButtons = 0;
+      p.downedBy = null; p.downedWeapon = null; p.downedCause = null;
+      const foe = k === 0 ? b : a;
+      this.toast(p, `Gulag: 1v1 vs ${foe.name}. Win to redeploy!`);
+    });
+  }
+
+  private endRound(r: GulagRound, winner: MatchPlayer | null, losers: MatchPlayer[]): void {
+    if (r.phase === 'result') return;
+    r.phase = 'result';
+    r.until = this.time + GULAG_RESULT_SECONDS;
+    if (winner) {
+      winner.gulag = { state: 'won', round: r, until: r.until };
+      if (winner.vitals.channel) this.cancelChannelOf(winner);
+      this.toast(winner, 'You won the Gulag! Redeploying...');
+    }
+    for (const l of losers) {
+      if (l.vitals.life !== 'dead') eliminate(l.vitals);
+      l.gulag = { state: 'lost', round: r, until: r.until };
+      this.toast(l, winner ? 'You lost the Gulag' : 'Time ran out: nobody wins the Gulag');
+      this.finalElimination(l);
+      this.broadcast({ type: 'gulag', winner: winner?.id ?? null, loser: l.id });
+    }
+  }
+
+  private finishRound(r: GulagRound): void {
+    for (const p of [r.a, r.b]) {
+      if (p.temp) { this.removeGulagBot(p); continue; }
+      if (p.gulag?.state === 'won') this.redeploy(p);
+      else this.leaveGulag(p);
+    }
+  }
+
+  /** Out of the Gulag for good (lost): back to the island view to spectate a teammate. */
+  private leaveGulag(p: MatchPlayer): void {
+    p.gulag = null;
+    p.zone = 'island';
+    p.space = ISLAND_SPACE;
+    p.arsenal.slots = [null, null];
+    zeroAmmo(p.arsenal);
+  }
+
+  private finalElimination(p: MatchPlayer): void {
+    if (p.temp) return;
+    p.eliminatedAt = this.time;
+    this.placeTeamIfOut(p.team);
+  }
+
+  /** Gulag winner: back to Kestrel Isle under a parachute over a random land point inside the safe circle. */
+  private redeploy(p: MatchPlayer): void {
+    const s = this.storm;
+    let x = s.x, z = s.z;
+    const lim = this.island.half - 30;
+    for (let i = 0; i < 40; i++) {
+      const ang = this.rng() * Math.PI * 2, rr = Math.sqrt(this.rng()) * s.radius * 0.7;
+      const cx = s.x + Math.cos(ang) * rr, cz = s.z + Math.sin(ang) * rr;
+      if (Math.abs(cx) > lim || Math.abs(cz) > lim || !this.island.isLand(cx, cz)) continue;
+      if (this.island.buildings.some(b => Math.abs(cx - b.x) < b.w / 2 + 2 && Math.abs(cz - b.z) < b.d / 2 + 2)) continue;
+      x = cx; z = cz;
+      break;
+    }
+    p.move = createRedeployMove(this.island, x, z, this.rng() * Math.PI * 2);
+    p.airIdleDebt = 0;
+    p.zone = 'island';
+    p.space = ISLAND_SPACE;
+    p.gulag = null;
+    p.out = false;
+    const v = createVitals();
+    v.armor = 0; v.plates = 0; v.medkits = 0;
+    p.vitals = v;
+    p.prevButtons = 0;
+    p.arsenal.reloading = 0;
+    this.toast(p, 'Back in the fight!');
+  }
+
+  private gulagSelf(h: MatchPlayer): GulagSelf | null {
+    const g = h.gulag;
+    if (!g) return null;
+    const foe = g.round ? (g.round.a === h ? g.round.b : g.round.a) : null;
+    const seconds = g.state === 'queued'
+      ? Math.max(0, GULAG_BOT_WAIT - this.gulagQueue.waitedFor(h.id, this.time))
+      : Math.max(0, g.until - this.time);
+    return { state: g.state, opponentId: foe?.id ?? null, opponentName: foe?.name ?? null, seconds: Math.round(seconds * 10) / 10 };
   }
 
   // ======================================================================
@@ -616,12 +1035,14 @@ export class Match implements MatchApi {
     for (const h of this.humans) h.events.push(ev);
   }
 
-  /** To humans within view range of `src`, except `skip` (the shooter draws its own tracer). */
+  /** To humans watching `src`'s space within view range, except `skip` (the shooter draws its own tracer). */
   private broadcastNear(ev: MatchEvent, src: MatchPlayer, skip: MatchPlayer | null): void {
     const r2 = VIEW_RADIUS * VIEW_RADIUS;
     for (const h of this.humans) {
       if (h === skip) continue;
-      const c = this.viewCenter(h);
+      const watch = this.watched(h);
+      if (watch.space !== src.space) continue;
+      const c = watch.move;
       const dx = c.x - src.move.x, dz = c.z - src.move.z;
       if (dx * dx + dz * dz <= r2) h.events.push(ev);
     }
@@ -638,32 +1059,40 @@ export class Match implements MatchApi {
   private hitboxes(): Hitbox[] {
     const out: Hitbox[] = [];
     for (const p of this.players) {
-      if (p.vitals.life === 'dead') continue;
+      if (p.vitals.life === 'dead' || p.move.air === 'plane') continue;
       out.push({ id: p.id, x: p.move.x, y: p.move.y, z: p.move.z, crouching: p.move.crouching, downed: p.vitals.life === 'downed' });
     }
     return out;
   }
 
   private spectatingTarget(h: MatchPlayer): MatchPlayer | null {
-    if (h.vitals.life !== 'dead') return null;
+    if (h.vitals.life !== 'dead' || h.gulag) return null;
     const team = this.teams.get(h.team)!;
-    return team.find(m => m !== h && m.vitals.life === 'alive') ?? team.find(m => m !== h && m.vitals.life === 'downed') ?? null;
+    return team.find(m => m !== h && m.vitals.life === 'alive' && m.space === ISLAND_SPACE)
+      ?? team.find(m => m !== h && m.vitals.life === 'downed' && m.space === ISLAND_SPACE) ?? null;
   }
 
-  private viewCenter(h: MatchPlayer): MoveState {
-    return (this.spectatingTarget(h) ?? h).move;
-  }
-
-  private snapshotFor(h: MatchPlayer, t: number, now: number, alive: number, teamsAlive: number): Snapshot {
+  /** Whose space and position this human's view follows: a spectated teammate, the oldest Gulag round (queued), or self. */
+  private watched(h: MatchPlayer): { space: number; move: MoveState } {
+    if (h.gulag?.state === 'queued') {
+      const r = this.rounds[0];
+      return { space: r ? r.id : QUEUE_SPACE, move: h.move };
+    }
     const spec = this.spectatingTarget(h);
-    const c = (spec ?? h).move;
+    return spec ? { space: spec.space, move: spec.move } : { space: h.space, move: h.move };
+  }
+
+  private snapshotFor(h: MatchPlayer, t: number, now: number, alive: number, teamsAlive: number, planeT: number | null): Snapshot {
+    const spec = this.spectatingTarget(h);
+    const watch = this.watched(h);
+    const c = watch.move;
     const r2 = VIEW_RADIUS * VIEW_RADIUS;
     const entities: EntitySnap[] = [];
     for (const q of this.players) {
-      if (q === h) continue;
+      if (q === h || q.space !== watch.space || q.move.air === 'plane') continue;
       const mate = q.team === h.team;
       if (!mate) {
-        if (q.vitals.life === 'dead') continue;
+        if (q.vitals.life === 'dead' && !q.gulag) continue;
         const dx = q.move.x - c.x, dz = q.move.z - c.z;
         if (dx * dx + dz * dz > r2) continue;
       }
@@ -675,10 +1104,12 @@ export class Match implements MatchApi {
         weapon: slot?.weapon ?? null, rarity: slot?.rarity ?? null,
         fired: q.fired,
         hp: mate ? q.vitals.hp : null, armor: mate ? q.vitals.armor : null, downedHp: mate ? q.vitals.downedHp : null,
+        air: q.move.air,
       });
     }
     const a = h.arsenal;
-    const delta = this.loot.take(h.id);
+    // Loot changes on Kestrel Isle wait while this player is in the Gulag, and arrive when they are back.
+    const delta = h.zone === 'island' ? this.loot.take(h.id) : { added: [], removed: [], opened: [] };
     return {
       tick: t,
       time: now,
@@ -692,6 +1123,9 @@ export class Match implements MatchApi {
         reload: reloadProgress(a),
         kills: h.kills,
         spectating: spec?.id ?? null,
+        zone: h.zone,
+        gulag: this.gulagSelf(h),
+        damageDealt: Math.round(h.damageDealt),
       },
       entities,
       storm: this.storm,
@@ -701,45 +1135,56 @@ export class Match implements MatchApi {
       lootRemoved: delta.removed,
       containersOpened: delta.opened,
       events: h.events,
+      planeT,
+      gulagOpen: this.gulagIsOpen,
     };
   }
 
   private botView(p: MatchPlayer, t: number, time: number): BotView {
-    const n = this.players.length;
     const m = p.move;
+    const world = this.islandOf(p);
     const eye = eyePosition(m);
     const players: BotSeenPlayer[] = [];
+    const cached = p.space === ISLAND_SPACE && p.index < this.visN;
     const refresh = (t + p.index) % BOT_VIS_EVERY === 0;
     const r2 = BOT_SIGHT * BOT_SIGHT;
-    for (const q of this.players) {
-      if (q === p || q.vitals.life === 'dead') continue;
-      const d2 = this.dist2(p, q);
-      if (d2 > r2) continue;
-      const slot = p.index * n + q.index;
-      if (refresh || this.vis[slot] === 0) {
-        const tx = q.move.x - eye.x, ty = q.move.y + q.move.eyeHeight * 0.8 - eye.y, tz = q.move.z - eye.z;
-        const dist = Math.hypot(tx, ty, tz);
-        let visible = true;
-        if (dist > 0.5) {
-          const dir = { x: tx / dist, y: ty / dist, z: tz / dist };
-          const w = raycastWorld(this.island, eye, dir, dist, this.props);
-          visible = w === null || w >= dist - 0.3;
+    // Airborne bots can't fight and only steer toward their drop (skip the line-of-sight work; aboard the plane
+    // everyone also shares one spot).
+    if (m.air === null) {
+      for (const q of this.players) {
+        if (q === p || q.vitals.life === 'dead' || q.space !== p.space || q.move.air === 'plane') continue;
+        const d2 = this.dist2(p, q);
+        if (d2 > r2) continue;
+        const slot = cached && q.index < this.visN ? p.index * this.visN + q.index : -1;
+        let visible: boolean;
+        if (slot < 0 || refresh || this.vis[slot] === 0) {
+          const tx = q.move.x - eye.x, ty = q.move.y + q.move.eyeHeight * 0.8 - eye.y, tz = q.move.z - eye.z;
+          const dist = Math.hypot(tx, ty, tz);
+          visible = true;
+          if (dist > 0.5) {
+            const dir = { x: tx / dist, y: ty / dist, z: tz / dist };
+            const w = raycastWorld(world, eye, dir, dist, this.propsOf(p));
+            visible = w === null || w >= dist - 0.3;
+          }
+          if (slot >= 0) this.vis[slot] = visible ? 2 : 1;
+        } else {
+          visible = this.vis[slot] === 2;
         }
-        this.vis[slot] = visible ? 2 : 1;
+        players.push({ id: q.id, team: q.team, x: q.move.x, y: q.move.y, z: q.move.z, life: q.vitals.life as 'alive' | 'downed', visible });
       }
-      players.push({ id: q.id, team: q.team, x: q.move.x, y: q.move.y, z: q.move.z, life: q.vitals.life as 'alive' | 'downed', visible: this.vis[slot] === 2 });
     }
     const downedTeammates: string[] = [];
     for (const q of this.teams.get(p.team)!) {
-      if (q !== p && q.vitals.life === 'downed' && this.dist2(p, q) <= BOT_LOOT_RADIUS * BOT_LOOT_RADIUS) downedTeammates.push(q.id);
+      if (q !== p && q.vitals.life === 'downed' && q.space === p.space && this.dist2(p, q) <= BOT_LOOT_RADIUS * BOT_LOOT_RADIUS) downedTeammates.push(q.id);
     }
     const a = p.arsenal;
     const active = a.slots[a.active];
+    const onIsle = p.space === ISLAND_SPACE;
     return {
       tick: t,
       time,
       dt: TICK_SECONDS,
-      island: this.island,
+      island: world,
       self: {
         id: p.id, team: p.team, move: p.move, vitals: p.vitals,
         weapon: active?.weapon ?? null, rarity: active?.rarity ?? null,
@@ -751,10 +1196,12 @@ export class Match implements MatchApi {
         ],
       },
       players,
-      loot: this.loot.floorNear(m.x, m.z, BOT_LOOT_RADIUS),
-      containers: this.loot.containersNear(m.x, m.z, BOT_LOOT_RADIUS),
-      storm: this.storm,
+      loot: onIsle && m.air === null ? this.loot.floorNear(m.x, m.z, BOT_LOOT_RADIUS) : [],
+      containers: onIsle && m.air === null ? this.loot.containersNear(m.x, m.z, BOT_LOOT_RADIUS) : [],
+      storm: onIsle ? this.storm : ARENA_STORM,
       downedTeammates,
+      zone: p.zone,
+      plane: m.air === 'plane' ? { route: this.plane, t: time } : null,
     };
   }
 }

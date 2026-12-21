@@ -33,6 +33,7 @@ class FakeMatch implements MatchApi {
     return {
       matchId: this.id, island: { seed: this.opts.seed } as unknown as MatchStart['island'], config: this.opts.config,
       selfId: playerId, team: me.team, tick: this.tick, tickRate: TICK_RATE, lootCount: 0, players: this.opts.players,
+      plane: { ax: -500, az: 0, bx: 500, bz: 0, altitude: 450, speed: 32, duration: 31.25, doorsOpen: 3, ejectAt: 28, yaw: Math.PI / 2 },
     };
   }
 
@@ -51,7 +52,7 @@ class FakeMatch implements MatchApi {
     if (this.endAt !== null && this.tick >= this.endAt && !this.finished) {
       this.finished = true;
       results = this.humans().map((playerId) => ({
-        playerId, result: { placement: 1, kills: 0, winners: [playerId], winnerNames: ['x'] } satisfies MatchResult,
+        playerId, result: { placement: 1, kills: 0, winners: [playerId], winnerNames: ['x'], damageDealt: 0, survivalSeconds: 1 } satisfies MatchResult,
       }));
     }
     return { snapshots, results };
@@ -280,10 +281,11 @@ describe('GameServer', () => {
     const [ea, eb] = await Promise.all([a.c.next('matchEnd'), b.c.next('matchEnd')]);
     expect(ea.result.placement).toBe(1);
     expect(eb.result.winners).toEqual([publicPlayerId(ID_B)]);
-    // Dropped after the linger time.
-    await expect.poll(() => server.health().matches, { timeout: 2000 }).toBe(0);
+    // Play Again: a finished match (still lingering) does not block queueing again.
     a.c.send({ t: 'quickPlay', mode: 'solo' });
     expect((await a.c.next('lobby')).lobby.kind).toBe('quickplay');
+    // Dropped after the linger time.
+    await expect.poll(() => server.health().matches, { timeout: 2000 }).toBe(0);
   });
 
   it('disconnects players from their match on leaveMatch and socket close', async () => {
