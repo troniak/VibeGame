@@ -7,6 +7,7 @@ export interface ResultsOptions {
   onPlayAgain(): void;
   /** Back to the lobby screen. */
   onLobby(): void;
+  lobbyLabel?: string;
   /** Teams (squads in Duos, players in Solo) that started the match, for "#3 of 12 teams". */
   teams?: number;
   mode?: Mode;
@@ -138,7 +139,7 @@ export class ResultsScreen {
     again.type = 'button';
     again.id = 'hz-play-again';
     again.addEventListener('click', () => { this.hide(); opts.onPlayAgain(); });
-    const lobby = el('button', 'hz-btn', 'Return to lobby');
+    const lobby = el('button', 'hz-btn', opts.lobbyLabel ?? 'Return to lobby');
     lobby.type = 'button';
     lobby.id = 'hz-return-lobby';
     lobby.addEventListener('click', () => { this.hide(); opts.onLobby(); });

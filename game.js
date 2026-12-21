@@ -45,7 +45,7 @@ else if(id==='forge'){p.drawImage(atlas,16,32,16,16,3,3,26,26);}
 else if(id==='heal'){p.fillStyle='#ff7183';p.fillRect(12,5,8,23);p.fillRect(5,12,23,8);}
 else {let colors={iron:'#d7e4ed',gold:'#ffcd5d',diamond:'#63dce8',emerald:'#54e69e'};col=colors[id]||'#fff';poly([[5,11],[12,5],[24,6],[29,13],[21,26],[11,26],[3,17]],col);poly([[6,11],[13,7],[23,8],[16,14]],'#fff7');}
 icons[id]=c.toDataURL();return icons[id];}
-const vert=`attribute vec3 aPos;attribute vec2 aUV;attribute float aShade;uniform mat4 uVP;uniform mat4 uModel;uniform vec3 uEye;varying vec2 vUV;varying float vShade;varying float vFog;void main(){vec4 w=uModel*vec4(aPos,1.0);gl_Position=uVP*w;vUV=aUV;vShade=aShade;vFog=clamp((distance(w.xyz,uEye)-34.0)/112.0,0.0,0.86);}`;
+const vert=`attribute vec3 aPos;attribute vec2 aUV;attribute float aShade;uniform mat4 uVP;uniform mat4 uModel;uniform vec3 uEye;varying vec2 vUV;varying float vShade;varying float vFog;void main(){vec4 w=uModel*vec4(aPos,1.0);gl_Position=uVP*w;vUV=aUV;vShade=aShade;vFog=clamp((distance(w.xyz,uEye)-55.0)/190.0,0.0,0.86);}`;
 const frag=`precision mediump float;uniform sampler2D uTex;uniform vec3 uTint;varying vec2 vUV;varying float vShade;varying float vFog;void main(){vec3 c=texture2D(uTex,vUV).rgb*vShade*uTint;gl_FragColor=vec4(mix(c,vec3(0.58,0.77,0.94),vFog),1.0);}`;
 function shader(type,src){let s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));return s;}
 let program=gl.createProgram();gl.attachShader(program,shader(gl.VERTEX_SHADER,vert));gl.attachShader(program,shader(gl.FRAGMENT_SHADER,frag));gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));gl.useProgram(program);
@@ -68,7 +68,7 @@ let mesh=gl.createBuffer(),meshCount=0,dirty=true,saveTimer;
 function put(x,y,z,id,protectedBlock=false){world.set(key(x,y,z),{x,y,z,id,protected:protectedBlock});dirty=true;}
 function generate(){world.clear();base.clear();for(const [k,b] of VibeWorld.createWorld()){world.set(k,b);base.set(k,{...b});}dirty=true;}
 function setEdit(x,y,z,id){
- if(![x,y,z].every(Number.isInteger)||Math.abs(x)>96||Math.abs(z)>96||y<1||y>32)return false;
+ if(![x,y,z].every(Number.isInteger)||Math.abs(x)>VibeWorld.LIMIT||Math.abs(z)>VibeWorld.LIMIT||y<1||y>32)return false;
  const k=key(x,y,z),old=world.get(k);if(old?.protected||VibeWorld.reserved(x,y,z))return false;
  if(online.session&&!online.connected){toast('Reconnecting — building will resume when connected.');return false;}
  if(!edits.has(k)&&edits.size>=4000){toast('Build limit reached. Mine a few of your blocks first.');return false;}
@@ -82,7 +82,7 @@ function load(){
   for(const entry of data.slice(0,4000)){
    if(!Array.isArray(entry)||entry.length!==2||typeof entry[0]!=='string')continue;
    const [k,id]=entry,p=k.split(',').map(Number);
-   if(p.length!==3||!p.every(Number.isInteger)||Math.abs(p[0])>96||Math.abs(p[2])>96||p[1]<1||p[1]>32||world.get(k)?.protected||(id!==null&&!BLOCKS[id]))continue;
+   if(p.length!==3||!p.every(Number.isInteger)||Math.abs(p[0])>VibeWorld.LIMIT||Math.abs(p[2])>VibeWorld.LIMIT||p[1]<1||p[1]>32||world.get(k)?.protected||(id!==null&&!BLOCKS[id]))continue;
    if(id===null)world.delete(k);else put(...p,id);edits.set(k,id);
   }
  }catch{/* Corrupt or blocked storage starts a clean, playable lobby. */}
@@ -184,7 +184,7 @@ function placeBlock(){
  const b=target.block,n=target.normal,x=b.x+n[0],y=b.y+n[1],z=b.z+n[2];
  if(!n.some(Boolean)||at(x,y,z)||overlapsPlayer(x,y,z)){toast('Leave a little room for yourself.');return;}
  if(setEdit(x,y,z,item.block)){cooldown=.19;animateHand();}
- else if(y<1)toast('Build above the island foundation.');else if(y>32||Math.abs(x)>96||Math.abs(z)>96)toast('You reached the edge of the building area.');
+ else if(y<1)toast('Build above the island foundation.');else if(y>32||Math.abs(x)>VibeWorld.LIMIT||Math.abs(z)>VibeWorld.LIMIT)toast('You reached the edge of the building area.');
 }
 function mineBlock(dt){
  target=raycast();if(!target){mining=0;miningKey='';if(swing<=0)animateHand();return;}
@@ -230,6 +230,7 @@ function inventory(){
  SLOTS.forEach((id,i)=>{const b=document.createElement('button');b.className='inventory-item';b.innerHTML=`<img alt="" src="${icon(id)}"><span>${ITEMS[id].name}</span><kbd>${(i+1)%10}</kbd>`;b.onclick=()=>{select(i);play();};list.append(b);});openModal('inventory');
 }
 $('play').onclick=play;$('help').onclick=pause;$('travel-close').onclick=play;$('inventory-close').onclick=play;
+for(const i of VibeWorld.ISLANDS.filter(i=>!['arrival','build','lookout'].includes(i.id))){const b=document.createElement('button');b.dataset.travel=i.id;b.textContent=i.name;const small=document.createElement('small');small.textContent=i.outer?'Small outer island':'Connected by sky bridges';b.append(small);$('travel-close').before(b);}
 for(const b of document.querySelectorAll('[data-travel]'))b.onclick=()=>{teleport(b.dataset.travel);play();toast('Welcome to '+b.firstChild.textContent.trim()+'.');};
 $('sensitivity').oninput=e=>{sensitivity=.0007+Number(e.target.value)*.00038;};
 $('reset').onclick=()=>{$('reset-confirm').hidden=false;};$('cancel-reset').onclick=()=>{$('reset-confirm').hidden=true;};
@@ -417,11 +418,11 @@ function render(){
  if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;gl.viewport(0,0,w,h);}
  gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.useProgram(program);
  let e,ya,pi;
- if(!started){e={x:20,y:15,z:29};ya=.48;pi=-.29;}
+ if(!started){e={x:65,y:38,z:111};ya=.8;pi=-.38;}
  else{e=eye();ya=yaw;pi=pitch;}
  const cy=Math.cos(ya),sy=Math.sin(ya),cp=Math.cos(pi),sp=Math.sin(pi);
  const view=new Float32Array([cy,sy*sp,sy*cp,0,0,cp,-sp,0,-sy,cy*sp,cy*cp,0,-cy*e.x+sy*e.z,-sy*sp*e.x-cp*e.y-cy*sp*e.z,-sy*cp*e.x+sp*e.y-cy*cp*e.z,1]);
- const f=1/Math.tan((keys.ShiftLeft||keys.ShiftRight?79:73)*Math.PI/360),near=.06,far=180;
+ const f=1/Math.tan((keys.ShiftLeft||keys.ShiftRight?79:73)*Math.PI/360),near=.06,far=300;
  const proj=new Float32Array([f/(w/h),0,0,0,0,f,0,0,0,0,(far+near)/(near-far),-1,0,0,2*far*near/(near-far),0]);
  gl.uniformMatrix4fv(loc.uVP,false,multiply(proj,view));gl.uniform3f(loc.uEye,e.x,e.y,e.z);gl.uniformMatrix4fv(loc.uModel,false,ID);gl.uniform3f(loc.uTint,1,1,1);
  if(dirty)rebuild();bind(mesh);gl.drawArrays(gl.TRIANGLES,0,meshCount);
@@ -441,7 +442,7 @@ function update(dt){
   if((keys.KeyE||buttons[2])&&ITEMS[SLOTS[selected]].block!==undefined&&cooldown===0)placeBlock();
   const b=target?.block,gate=nearbyGate();$('target').textContent=gate?`${gameFor(gate.number).name} · E to view`:b?`${BLOCKS[b.id].name}${b.protected?' · protected foundation':' · Q to mine'}`:'';
   $('mine-track').style.display=mining>0?'block':'none';$('mine-track').firstElementChild.style.width=`${clamp(mining/(SLOTS[selected]==='pick'?.2:.55)*100,0,100)}%`;
-  $('area').textContent=Math.hypot(player.x,player.z-48)<25?'Circular game hall':player.y>4&&player.z< -24?'Cloud lookout':player.x>22?'Builder’s terrace':'The arrival garden';
+  $('area').textContent=VibeWorld.areaAt(player.x,player.y,player.z);
   $('coords').textContent=`X ${Math.floor(player.x)}  Y ${Math.floor(player.y)}  Z ${Math.floor(player.z)}`;
  }
  for(let i=particles.length-1;i>=0;i--){const p=particles[i];p.life-=dt;if(p.life<=0){particles.splice(i,1);continue;}p.vy-=dt*7;p.x+=p.vx*dt;p.y+=p.vy*dt;p.z+=p.vz*dt;}

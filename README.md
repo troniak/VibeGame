@@ -27,6 +27,20 @@ The catalog comes from `game-catalog.json` on this GitHub repository's `main` br
 
 Changing lobby rendering, geometry, shared API or database migrations still requires a tested server build and deployment. Merely committing those files does not redeploy the server. See the deployment notes below for the update workflow.
 
+
+## Larger lobby map
+
+The game hall is now the center of a larger sky-island group. Nineteen protected bridge routes connect the arrival garden and other larger islands, with eight small outer cloudlets farther out. Seventeen named islands are available from the compass. Existing islands, room codes and saved build coordinates are preserved. Use **0 → E** for fast travel, or explore the bridges on foot.
+
+## Leaving safely before the match ends
+
+Open the game’s pause menu and choose **Return to game hall** when it is enabled. You return to the same public/private room.
+
+- Bedwars: returning is allowed from the queue, Solo play, or after full elimination. The control is disabled during an active online team match, including respawn waits. The server rechecks eligibility so a queue-to-match transition cannot accidentally abandon a team.
+- HoodZone: the source now allows practice and independent Solo players to leave from the pause menu. Live Duos and any Gulag round stay protected; fully eliminated squads can leave. The game notifies its server and disposes the session before returning.
+
+HoodZone remains your collaborator’s local-test game in the catalog; these controls are included in its GitHub source and do not change its rules or publish an unfinished server.
+
 ## Controls
 
 | Control | Action |

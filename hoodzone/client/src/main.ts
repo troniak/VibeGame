@@ -10,6 +10,7 @@ import { AssetManager } from './assets/AssetManager';
 import { createWorldView } from './world/WorldView';
 import { Input } from './game/input';
 import { LockFlow, type LockAction, type Screen } from './game/lockflow';
+import { canExitToHall, hallExitReason } from './game/hallExit';
 import { GameSession } from './game/GameSession';
 import { Hud } from './ui/Hud';
 import { MapOverlay } from './ui/MapOverlay';
@@ -172,9 +173,12 @@ async function boot() {
     onResume: () => resume(),
     onRestart: () => location.reload(),
     returnUrl,
+    onReturn: returnToGameHall,
+    canReturn: () => canExitToHall(exitState()),
+    returnBlockedReason: () => hallExitReason(exitState()),
     antialiasAtBoot: bootAntialias,
   });
-  const start = new StartScreen(uiRoot, { onPlay: () => resume(), returnUrl });
+  const start = new StartScreen(uiRoot, { onPlay: () => resume(), returnUrl, onReturn: returnToGameHall, canReturn: () => canExitToHall(exitState()) });
   const results = new ResultsScreen(uiRoot);
 
   // ---------- Online: guest identity, server connection, lobbies ----------
@@ -240,6 +244,22 @@ async function boot() {
     n.connect().catch(err => lobby.setStatus('offline', err instanceof Error ? err.message : 'Could not connect'));
   }
 
+  function exitState() {
+    const hudState = session?.hudState();
+    return { online: netSession !== null, mode: currentStart?.config.mode ?? null, eliminated: eliminatedShown || !!netSession?.eliminatedResult(), inGulag: !!hudState?.gulag || hudState?.zone === 'gulag' };
+  }
+
+  /** Notify the authoritative server before disposing and navigating away. */
+  function returnToGameHall(): void {
+    if (!returnUrl) return;
+    const state = exitState();
+    if (!canExitToHall(state)) { hud.toast(hallExitReason(state)); return; }
+    if (netSession) { net?.send({ t: 'leaveMatch' }); teardownOnline(); }
+    else { releaseToMenus(); input.clear(); input.exitLock(); audio.silence(); }
+    net?.close();
+    location.assign(returnUrl);
+  }
+
   function startPractice(): void {
     if (netSession) return;
     if (!session) {
@@ -299,7 +319,8 @@ async function boot() {
     const leave = () => { if (provisional && netSession) { net?.send({ t: 'leaveMatch' }); teardownOnline(); } };
     results.show(result, {
       onPlayAgain: () => { leave(); playAgain(m?.config.mode ?? 'solo'); },
-      onLobby: () => { leave(); showLobby(); },
+      onLobby: () => { leave(); if (returnUrl) returnToGameHall(); else showLobby(); },
+      lobbyLabel: returnUrl ? 'Return to game hall' : undefined,
       teams, mode: m?.config.mode, selfName, selfId: m?.selfId, provisional,
     });
   }
@@ -482,6 +503,8 @@ async function boot() {
       const out = netSession.eliminatedResult();
       if (out) showEliminated(out);
     }
+    if (menu.isOpen) menu.refreshReturnAvailability();
+    start.refreshReturnAvailability();
     session?.render(dt);
     world.update(dt, camera.position);
     if (session) {

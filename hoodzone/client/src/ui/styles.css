@@ -977,3 +977,5 @@ kbd {
   background: #0b1016; pointer-events: auto; padding: 24px; text-align: center;
 }
 .boot-error { color: #ff6a3d; }
+
+.hz-hall-exit-note{font-size:13px;line-height:1.5;color:#d3b981;max-width:34rem}.hz-menu-actions button:disabled{opacity:.5;cursor:not-allowed}

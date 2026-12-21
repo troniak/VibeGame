@@ -17,7 +17,7 @@ function pose(input,previous,now,seen,get,teleport){
  if(teleport&&W.destinations[teleport]){const d=W.destinations[teleport];const p={...previous,...d};for(let i=0;i<35&&collides(get,p);i++)p.y++;return p;}
  const p={...previous};
  if(!input||!['x','y','z','yaw','pitch'].every(k=>Number.isFinite(input[k])))return p;
- if(Math.abs(input.x)>96||Math.abs(input.z)>96||input.y< -20||input.y>40)return p;
+ if(Math.abs(input.x)>W.LIMIT||Math.abs(input.z)>W.LIMIT||input.y< -20||input.y>40)return p;
  const elapsed=Math.min(3,Math.max(.15,(now-seen)/1000));
  if(Math.hypot(input.x-previous.x,input.z-previous.z)>10*elapsed+2||Math.abs(input.y-previous.y)>27*elapsed+2)return p;
  Object.assign(p,{x:input.x,y:input.y,z:input.z,yaw:((input.yaw%(Math.PI*2))+Math.PI*2)%(Math.PI*2),pitch:Math.max(-1.5,Math.min(1.5,input.pitch)),selected:Number.isInteger(input.selected)?Math.max(0,Math.min(9,input.selected)):0,sneak:input.sneak===true});
@@ -68,7 +68,7 @@ export async function api(request,env,now=Date.now()){
    ack=a.id;changed=true;
    const {x,y,z}=a,k=W.key(x,y,z),get=getter(data.edits),old=get(x,y,z);
    let error='';
-   if(![x,y,z].every(Number.isInteger)||Math.abs(x)>96||Math.abs(z)>96||y<1||y>32||W.reserved(x,y,z)||BASE.get(k)?.protected)error='The game hall and island foundation are protected.';
+   if(![x,y,z].every(Number.isInteger)||Math.abs(x)>W.LIMIT||Math.abs(z)>W.LIMIT||y<1||y>32||W.reserved(x,y,z)||BASE.get(k)?.protected)error='The game hall and island foundation are protected.';
    else{
     const hit=W.raycast(get,state,state.yaw,state.pitch);
     if(a.type==='place'){

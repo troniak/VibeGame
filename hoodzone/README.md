@@ -74,3 +74,7 @@ Once HoodZone is published at an HTTPS address, add a slot to `../game-catalog.j
 ```json
 {"number":2,"id":"hoodzone","name":"HoodZone","status":"ready","url":"https://<published-hoodzone-url>","description":"Drop onto Kestrel Isle, loot up and battle it out."}
 ```
+
+## Safe early return to the game hall
+
+When launched with a `return` URL, the pause menu offers **Leave game · Return to game hall**. Practice and independent Solo play can leave early. Live Duos and Gulag rounds keep the button (and Restart) disabled so a teammate or paired round is not abandoned. Fully eliminated squads and finished matches can return. The start-screen return uses the same guard. The client sends `leaveMatch`, disposes the active session, closes the connection, and navigates to the original hall destination. Results use **Return to game hall** when a hall destination was supplied.

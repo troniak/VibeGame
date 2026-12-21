@@ -103,6 +103,9 @@ export interface SettingsMenuOptions {
   onResume(): void;
   onRestart(): void;
   returnUrl: string | null;
+  onReturn?(): void;
+  canReturn?(): boolean;
+  returnBlockedReason?(): string;
   /** Whether the running WebGL context was created with MSAA (it cannot change until reload). */
   antialiasAtBoot?: boolean;
 }
@@ -120,6 +123,7 @@ export class SettingsMenu {
   private readonly el: HTMLElement;
   private settings: Settings;
   private open_ = false;
+  private refreshExit = () => {};
   private readonly refreshers: (() => void)[] = [];
 
   constructor(root: HTMLElement, settings: Settings, private readonly opts: SettingsMenuOptions) {
@@ -160,12 +164,26 @@ export class SettingsMenu {
     const actions = el('div', 'hz-menu-actions');
     const restart = el('button', 'hz-btn hz-btn-ghost', 'Restart');
     restart.type = 'button';
-    restart.addEventListener('click', () => this.opts.onRestart());
+    restart.addEventListener('click', () => { if (this.opts.canReturn?.() !== false) this.opts.onRestart(); });
     actions.append(restart);
     if (this.opts.returnUrl !== null) {
-      const back = el('a', 'hz-btn hz-btn-ghost', 'Return to game hall');
-      back.href = this.opts.returnUrl;
-      actions.append(back);
+      const back = el('button', 'hz-btn hz-btn-ghost', 'Leave game · Return to game hall');
+      back.type = 'button';
+      const note = el('p', 'hz-hall-exit-note');
+      note.id = 'hz-hall-exit-note';
+      back.setAttribute('aria-describedby', note.id);
+      back.addEventListener('click', () => {
+        if (this.opts.canReturn?.() === false) { this.refreshExit(); return; }
+        if (this.opts.onReturn) this.opts.onReturn(); else location.assign(this.opts.returnUrl!);
+      });
+      this.refreshExit = () => {
+        const allowed = this.opts.canReturn?.() !== false;
+        back.disabled = !allowed;
+        restart.disabled = !allowed;
+        note.hidden = allowed;
+        note.textContent = allowed ? '' : this.opts.returnBlockedReason?.() || 'Return when leaving cannot affect the match.';
+      };
+      actions.append(back, note);
     }
     main.append(actions);
 
@@ -182,7 +200,10 @@ export class SettingsMenu {
     return this.open_;
   }
 
+  refreshReturnAvailability(): void { this.refreshExit(); }
+
   open(): void {
+    this.refreshExit();
     this.open_ = true;
     for (const r of this.refreshers) r();
     this.el.hidden = false;

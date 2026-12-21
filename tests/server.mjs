@@ -7,7 +7,11 @@ const W=globalThis.VibeWorld;
 assert.equal(W.slots.length,24);assert.equal(new Set(W.slots.map(s=>s.number)).size,24);
 assert(W.slots.every(s=>Math.abs(Math.hypot(s.x,s.z-48)-(s.ring==='inner'?8:17))<.7),'slots form a circle');
 for(const s of W.slots){const dot=s.x*s.normalX+(s.z-48)*s.normalZ;assert(s.ring==='inner'?dot>0:dot<0,'inner portals face outward and outer portals face inward');}
-const base=W.createWorld();for(const s of W.slots)assert(!base.has(W.key(s.x,1,s.z)),'portal openings remain walkable');assert(base.get('0,0,48')?.protected);assert(W.reserved(0,3,31));assert(!W.reserved(28,1,1));
+const base=W.createWorld();
+assert(W.ISLANDS.length>=16&&W.ISLANDS.filter(i=>i.outer).length>=8,'large island group and outer cloudlets');
+for(const b of W.BRIDGES){const n=Math.max(Math.abs(b[2]-b[0]),Math.abs(b[3]-b[1]));for(let i=0;i<=n;i++){const x=Math.round(b[0]+(b[2]-b[0])*i/n),z=Math.round(b[1]+(b[3]-b[1])*i/n);assert(base.get(W.key(x,b[4],z))?.protected,'bridge deck is continuous and protected');}}
+assert(base.has(W.key(0,0,148)),'southern outer cloudlet exists');assert(base.has(W.key(-98,0,48)),'western outer cloudlet exists');
+for(const s of W.slots)assert(!base.has(W.key(s.x,1,s.z)),'portal openings remain walkable');assert(base.get('0,0,48')?.protected);assert(W.reserved(0,3,31));assert(!W.reserved(28,1,1));
 const sqlite=new DatabaseSync(':memory:');sqlite.exec(readFileSync(new URL('../drizzle/0000_shared_hall.sql',import.meta.url),'utf8').replaceAll('--> statement-breakpoint',''));
 const env={DB:d1Adapter(sqlite),LOCAL_ONLY:true};let now=100000;
 async function call(path,body={},session=null,method='POST',origin='https://vibe.test'){
@@ -46,6 +50,11 @@ now+=31000;const alone=await timed('sync',{},charlie.session);assert.equal(alone
 // Capacity uses a single conditional SQL insert, even across concurrent joins.
 const crowded=await timed('join',{create:true,name:'Host'});const joins=await Promise.all(Array.from({length:18},(_,i)=>timed('join',{room:crowded.room,name:'Guest'+i})));assert.equal(joins.filter(j=>j.status===200).length,15);assert.equal(joins.filter(j=>j.status===409).length,3);
 await timed('leave',{},crowded.session);assert.equal((await timed('join',{room:crowded.room,name:'Replacement'})).status,200);
+// New outer islands share the same network bounds and authoritative building rules.
+await timed('sync',{teleport:'cloudletS'},other.session);
+const farPose={x:.5,y:1.005,z:148.5,yaw:0,pitch:-.9,selected:0},farHit=W.raycast((x,y,z)=>base.get(W.key(x,y,z))?.id,farPose,0,-.9);
+const farCell={x:farHit.x+farHit.normal[0],y:farHit.y+farHit.normal[1],z:farHit.z+farHit.normal[2]};
+const farBuilt=await timed('sync',{pose:farPose,actions:[{id:1,type:'place',...farCell,block:2}]},other.session);assert.equal(farBuilt.edits[W.key(farCell.x,farCell.y,farCell.z)],2,'building works beyond the old map boundary');
 // Registry updates come from the GitHub main branch, and invalid definitions are ignored.
 const originalFetch=globalThis.fetch,originalNow=Date.now;let stamp=1000,fetches=0;Date.now=()=>stamp;
 try{globalThis.fetch=async url=>{assert(String(url).includes('troniak/VibeGame/main/game-catalog.json'));fetches++;return new Response(JSON.stringify({schema:1,slots:[{number:1,id:'bedwars',name:'Updated Bedwars',status:'ready',url:'https://bedwars-recreation-sky-lobby.hzhou8.chatgpt.site'},{number:2,name:'Future Adventure',status:'ready',url:'javascript:bad'},{number:25,name:'Outside hall'}]}));};let updated=await liveCatalog({});assert.equal(updated.slots[0].name,'Updated Bedwars');assert.equal(updated.slots[1].status,'future');assert.equal(updated.slots.length,2);await liveCatalog({});assert.equal(fetches,1);stamp+=61000;await liveCatalog({});assert.equal(fetches,2,'registry refreshes without redeployment');}finally{globalThis.fetch=originalFetch;Date.now=originalNow;}

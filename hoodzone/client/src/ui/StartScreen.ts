@@ -4,6 +4,8 @@ import { controlsList, el } from './settings';
 export interface StartScreenOptions {
   onPlay(): void;
   returnUrl: string | null;
+  onReturn?(): void;
+  canReturn?(): boolean;
 }
 
 const QUICK_CONTROLS: [string, string][] = [
@@ -19,6 +21,7 @@ const QUICK_CONTROLS: [string, string][] = [
 
 export class StartScreen {
   private readonly el: HTMLElement;
+  private refreshExit = () => {};
 
   constructor(root: HTMLElement, private readonly opts: StartScreenOptions) {
     this.el = el('div', 'hz-start');
@@ -43,8 +46,13 @@ export class StartScreen {
     inner.append(controls);
 
     if (this.opts.returnUrl !== null) {
-      const back = el('a', 'hz-link-back', '← Back to game hall');
-      back.href = this.opts.returnUrl;
+      const back = el('button', 'hz-link-back', 'Return to game hall');
+      back.type = 'button';
+      this.refreshExit = () => {back.disabled = this.opts.canReturn?.() === false;};
+      back.addEventListener('click', () => {
+        if (this.opts.canReturn?.() === false) return;
+        if (this.opts.onReturn) this.opts.onReturn(); else location.assign(this.opts.returnUrl!);
+      });
       inner.append(back);
     }
 
@@ -53,7 +61,10 @@ export class StartScreen {
     root.append(this.el);
   }
 
+  refreshReturnAvailability(): void {if (!this.el.hidden) this.refreshExit();}
+
   show(): void {
+    this.refreshExit();
     this.el.hidden = false;
   }
 

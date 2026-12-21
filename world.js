@@ -2,12 +2,42 @@
 (function(root){
 const key=(x,y,z)=>`${x},${y},${z}`;
 const HALL={x:0,z:48,radius:23};
+const LIMIT=176;
+const ISLANDS=[
+ {id:'arrival',name:'Arrival garden',x:0,z:0,radius:19,y:0},
+ {id:'build',name:'Builder’s terrace',x:30,z:0,radius:10,y:0},
+ {id:'lookout',name:'Cloud lookout',x:-3,z:-32,radius:8,y:4},
+ {id:'grove',name:'East oak grove',x:58,z:48,radius:16,y:0},
+ {id:'workshop',name:'West workshop',x:-58,z:48,radius:16,y:0},
+ {id:'meadow',name:'South meadow',x:0,z:108,radius:18,y:0},
+ {id:'orchard',name:'Sunrise orchard',x:42,z:90,radius:13,y:0},
+ {id:'garden',name:'Sunset garden',x:-42,z:90,radius:13,y:0},
+ {id:'pines',name:'Northwest grove',x:-42,z:6,radius:13,y:0},
+ {id:'cloudletN',name:'North cloudlet',x:-20,z:-68,radius:7,y:4,outer:true},
+ {id:'cloudletNE',name:'Northeast cloudlet',x:70,z:-20,radius:7,y:0,outer:true},
+ {id:'cloudletE',name:'East cloudlet',x:96,z:48,radius:7,y:0,outer:true},
+ {id:'cloudletSE',name:'Southeast cloudlet',x:72,z:120,radius:7,y:0,outer:true},
+ {id:'cloudletS',name:'South cloudlet',x:0,z:148,radius:7,y:0,outer:true},
+ {id:'cloudletSW',name:'Southwest cloudlet',x:-72,z:120,radius:7,y:0,outer:true},
+ {id:'cloudletW',name:'West cloudlet',x:-98,z:48,radius:7,y:0,outer:true},
+ {id:'cloudletNW',name:'Northwest cloudlet',x:-72,z:-24,radius:7,y:0,outer:true}
+];
+const BRIDGES=[
+ [7,26,7,14,0],[22,55,44,55,0],[-22,55,-44,55,0],[7,70,7,93,0],
+ [19,66,33,82,0],[-19,66,-33,82,0],[-19,30,-33,14,0],
+ [54,62,47,79,0],[31,97,16,104,0],[-31,97,-16,104,0],[-54,62,-47,79,0],
+ [73,48,90,48,0],[-73,48,-92,48,0],[0,125,0,142,0],
+ [50,98,68,116,0],[-50,98,-68,116,0],[-50,-2,-68,-20,0],
+ [37,-3,64,-17,0],[-7,-36,-17,-62,4]
+];
+function bridgeDistance(x,z,b){const dx=b[2]-b[0],dz=b[3]-b[1],t=Math.max(0,Math.min(1,((x-b[0])*dx+(z-b[1])*dz)/(dx*dx+dz*dz)));return Math.hypot(x-b[0]-t*dx,z-b[1]-t*dz);}
+function areaAt(x,y,z){if(Math.hypot(x-HALL.x,z-HALL.z)<=HALL.radius+1)return 'Central game hall';const island=ISLANDS.find(i=>Math.hypot(x-i.x,z-i.z)<=i.radius+1);return island?island.name:'Sky bridges';}
 const slots=[...Array.from({length:12},(_,i)=>{const angle=-Math.PI/2+i*Math.PI/6;return {number:i+1,x:Math.round(Math.cos(angle)*17),z:48+Math.round(Math.sin(angle)*17),angle,ring:'outer'};}),...Array.from({length:12},(_,i)=>{const angle=-Math.PI/2+i*Math.PI/6;return {number:i+13,x:Math.round(Math.cos(angle)*8),z:48+Math.round(Math.sin(angle)*8),angle,ring:'inner'};})].map(s=>{
  const acrossX=Math.abs(Math.sin(s.angle))>=Math.abs(Math.cos(s.angle)),sign=s.ring==='inner'?1:-1;
  return {...s,acrossX,normalX:acrossX?0:Math.sign(Math.cos(s.angle))*sign,normalZ:acrossX?Math.sign(Math.sin(s.angle))*sign:0,halfWidth:s.ring==='inner'?.5:1.5};
 });
 const destinations={spawn:{x:.5,y:1.01,z:13.5,yaw:0,pitch:-.12},build:{x:28.5,y:1.01,z:.5,yaw:-Math.PI/2,pitch:-.15},lookout:{x:-2.5,y:5.01,z:-30.5,yaw:Math.PI,pitch:-.2},hall:{x:.5,y:1.01,z:44.5,yaw:0,pitch:-.08}};
-function reserved(x,y,z){return Math.hypot(x-HALL.x,z-HALL.z)<=HALL.radius+1||Math.abs(x)<=4&&z>=19&&z<=27;}
+function reserved(x,y,z){return Math.hypot(x-HALL.x,z-HALL.z)<=HALL.radius+1||Math.abs(x)<=4&&z>=19&&z<=27||BRIDGES.some(b=>bridgeDistance(x,z,b)<=3.7&&y>=b[4]);}
 function createWorld(){
 const world=new Map();
 const at=(x,y,z)=>world.get(key(Math.floor(x),Math.floor(y),Math.floor(z)));
@@ -52,7 +82,7 @@ function generate(){
  for(const [x,z,id] of [[-8,2,8],[-9,3,11],[10,6,9],[10,7,11],[-14,-1,8],[14,2,9]]){put(x,1,z,id);}
  // Distant sky islands make a Bedwars-style horizon.
  for(const [x,z,r] of [[-40,-18,6],[36,-36,7],[-37,26,8],[36,30,6]])island(x,z,r,-3);
- buildHall();
+ buildHall();expandArchipelago();
 }
 
 function buildHall(){
@@ -80,6 +110,26 @@ function buildHall(){
  for(let x=-23;x<=23;x++)for(let z=25;z<=71;z++){const d=Math.hypot(x,z-48);if(d>=21&&d<=23)put(x,9,z,23,true);}
  box(-1,1,47,3,1,3,19,true);put(0,2,48,18,true);
 }
+
+function expandArchipelago(){
+ for(const info of ISLANDS.slice(3)){
+  island(info.x,info.z,info.radius,info.y);
+  for(let x=info.x-info.radius;x<=info.x+info.radius;x++)for(let z=info.z-info.radius;z<=info.z+info.radius;z++){
+   if(at(x,info.y,z)&&(Math.abs(x-info.x)<=1||Math.abs(z-info.z)<=1))put(x,info.y,z,info.outer?5:22,true);
+  }
+  if(!info.outer){tree(info.x-5,info.z-5);tree(info.x+5,info.z+5);lamp(info.x-4,info.z+4);box(info.x+3,1,info.z-5,4,1,1,5);}
+  else{put(info.x+3,info.y+1,info.z+2,16);put(info.x+3,info.y+2,info.z+2,25);}
+ }
+ for(const b of BRIDGES){
+  const dx=b[2]-b[0],dz=b[3]-b[1],steps=Math.max(Math.abs(dx),Math.abs(dz));
+  for(let i=0;i<=steps;i++){
+   const x=Math.round(b[0]+dx*i/steps),z=Math.round(b[1]+dz*i/steps),y=b[4];
+   for(let a=-2;a<=2;a++)for(let c=-2;c<=2;c++)put(x+a,y,z+c,5,true);
+   const offsets=Math.abs(dx)>=Math.abs(dz)?[[0,-3],[0,3]]:[[-3,0],[3,0]];
+   for(const [a,c]of offsets){put(x+a,y+1,z+c,4,true);if(i%5===0){put(x+a,y+2,z+c,4,true);put(x+a,y+3,z+c,16,true);}}
+  }
+ }
+}
 generate();return world;
 }
 function raycast(getBlock,position,yaw,pitch,reach=6){
@@ -94,5 +144,6 @@ function raycast(getBlock,position,yaw,pitch,reach=6){
  }
  return null;
 }
-root.VibeWorld={createWorld,key,HALL,slots,destinations,reserved,raycast};
+for(const i of ISLANDS)if(!destinations[i.id])destinations[i.id]={x:i.x+.5,y:i.y+1.01,z:i.z+.5,yaw:Math.atan2(i.x,i.z-HALL.z),pitch:-.12};
+root.VibeWorld={createWorld,key,HALL,LIMIT,ISLANDS,BRIDGES,areaAt,slots,destinations,reserved,raycast};
 })(globalThis);
