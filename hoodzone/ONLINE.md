@@ -15,6 +15,17 @@ select **Duos** and **Private**, share the six-character HoodZone code, and star
 joins. That match code is separate from the hall room code. Play Again and Quick Play fallbacks
 from a hall entry continue using the originating hall queue.
 
+The **Player name** field is visible above both the main menu and waiting room. Save a custom
+name (3–16 letters, digits, spaces, `_` or `-`) with **Save name** or Enter. It is remembered on
+this device, and friends see changes without a disconnect, a new queue seat or a restarted countdown.
+Duplicate names receive a short server-assigned suffix. Names cannot change during an active match.
+
+Open **Settings** from the waiting room or Esc during play. Volume, sensitivity, field of view,
+Invert Y, FPS display and quality selections apply immediately and save automatically on this device.
+The menu confirms saved changes and reports when browser storage is unavailable. Antialiasing still
+needs a reload when switching to or from Low quality, as the menu explains. A new match closes
+the waiting-room settings and shows the normal click-to-play screen.
+
 Quick Play preserves the existing 25-player cap. Full batches launch immediately in separate
 matches; overflow players queue for another match, and bots fill its empty seats after the existing
 30-second countdown. Solo, Duos and private invite lobbies remain separate. Multiplayer regression
@@ -74,3 +85,10 @@ The hosting test checks static assets, traversal protection, caching, health/rev
 WebSocket clients joining a private lobby and the actual simulation. End-to-end tests also cover
 the plane drop, Gulag and match results. For a release, repeat the two-player check on the public
 server and verify returning to the originating game hall.
+
+`npm run test:online` also checks custom-name validation, queue-safe renaming, saved settings and
+audio behavior. With the repository root's Playwright development dependency and Chromium installed,
+`npm run test:browser` verifies the actual settings controls, live volume/FOV, reload persistence,
+and two browsers seeing a name change without losing their shared queue. `PLAYWRIGHT_MODULE`
+and `CHROME_PATH` can point at an existing Playwright and Chrome installation. This test uses
+temporary local servers and never changes the public game or your regular browser tabs.

@@ -46,11 +46,13 @@ export function loadSettings(): Settings {
   }
 }
 
-export function saveSettings(s: Settings): void {
+export function saveSettings(s: Settings): boolean {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(sanitizeSettings(s)));
+    return true;
   } catch {
     /* storage unavailable (private mode, quota) — settings stay in memory */
+    return false;
   }
 }
 
@@ -121,6 +123,10 @@ type BoolKey = 'invertY' | 'showFps';
 
 export class SettingsMenu {
   private readonly el: HTMLElement;
+  private readonly title: HTMLElement;
+  private readonly resumeButton: HTMLButtonElement;
+  private readonly restartButton: HTMLButtonElement;
+  private readonly saveStatus: HTMLElement;
   private settings: Settings;
   private open_ = false;
   private refreshExit = () => {};
@@ -137,10 +143,12 @@ export class SettingsMenu {
     const side = el('aside', 'hz-menu-side');
 
     const head = el('header', 'hz-menu-head');
-    head.append(el('span', 'hz-brand-mini', 'HoodZone'), el('h2', 'hz-menu-title', 'Paused'));
+    this.title = el('h2', 'hz-menu-title', 'Settings');
+    head.append(el('span', 'hz-brand-mini', 'HoodZone'), this.title);
     main.append(head);
 
     const resume = el('button', 'hz-btn hz-btn-primary', 'Resume');
+    this.resumeButton = resume;
     resume.type = 'button';
     resume.addEventListener('click', () => this.opts.onResume());
     main.append(resume);
@@ -152,17 +160,17 @@ export class SettingsMenu {
     form.append(this.slider('Field of view', 'fov', 60, 100, 1, v => `${Math.round(v)}°`));
     form.append(this.toggle('Invert Y', 'invertY'));
     form.append(el('h3', 'hz-section', 'Audio & video'));
-    // Audio arrives in Phase 3: keep the stored value, but don't offer a control that does nothing.
-    const volume = this.slider('Volume (audio coming soon)', 'volume', 0, 1, 0.01, v => `${Math.round(v * 100)}%`);
-    volume.classList.add('is-disabled');
-    volume.querySelector('input')!.disabled = true;
-    form.append(volume);
+    form.append(this.slider('Volume', 'volume', 0, 1, 0.01, v => `${Math.round(v * 100)}%`));
     form.append(this.qualitySelect());
     form.append(this.toggle('Show FPS', 'showFps'));
+    this.saveStatus = el('p', 'hz-settings-status', 'Changes save automatically on this device.');
+    this.saveStatus.setAttribute('role', 'status');
+    form.append(this.saveStatus);
     main.append(form);
 
     const actions = el('div', 'hz-menu-actions');
     const restart = el('button', 'hz-btn hz-btn-ghost', 'Restart');
+    this.restartButton = restart;
     restart.type = 'button';
     restart.addEventListener('click', () => { if (this.opts.canReturn?.() !== false) this.opts.onRestart(); });
     actions.append(restart);
@@ -193,6 +201,10 @@ export class SettingsMenu {
     this.el.append(panel);
     // Clicks inside the menu must not reach the game (pointer-lock requests etc.).
     this.el.addEventListener('mousedown', e => e.stopPropagation());
+    this.el.addEventListener('keydown', e => {
+      if (e.code === 'Escape') { e.preventDefault(); this.opts.onResume(); }
+      e.stopPropagation();
+    });
     root.append(this.el);
   }
 
@@ -202,7 +214,10 @@ export class SettingsMenu {
 
   refreshReturnAvailability(): void { this.refreshExit(); }
 
-  open(): void {
+  open(inGame = true): void {
+    this.title.textContent = 'Settings';
+    this.resumeButton.textContent = inGame ? 'Resume' : 'Back to lobby';
+    this.restartButton.hidden = !inGame;
     this.refreshExit();
     this.open_ = true;
     for (const r of this.refreshers) r();
@@ -219,8 +234,9 @@ export class SettingsMenu {
 
   private commit(patch: Partial<Settings>): void {
     this.settings = sanitizeSettings({ ...this.settings, ...patch });
-    saveSettings(this.settings);
+    const saved = saveSettings(this.settings);
     this.opts.onChange({ ...this.settings });
+    this.saveStatus.textContent = saved ? 'Saved automatically.' : 'Applied for this visit. Browser storage is unavailable, so these changes cannot survive a reload.';
   }
 
   private row(label: string, tag: 'label' | 'div' = 'label'): { row: HTMLElement; control: HTMLElement } {
@@ -235,6 +251,7 @@ export class SettingsMenu {
     const { row, control } = this.row(label);
     const input = el('input', 'hz-slider');
     input.type = 'range';
+    input.setAttribute('aria-label', label);
     input.min = String(min);
     input.max = String(max);
     input.step = String(step);
@@ -261,6 +278,7 @@ export class SettingsMenu {
     row.classList.add('hz-row-toggle');
     const input = el('input', 'hz-toggle');
     input.type = 'checkbox';
+    input.setAttribute('aria-label', label);
     input.addEventListener('change', () => this.commit({ [key]: input.checked } as Partial<Settings>));
     this.refreshers.push(() => { input.checked = this.settings[key]; });
     control.append(input);

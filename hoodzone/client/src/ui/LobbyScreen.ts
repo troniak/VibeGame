@@ -14,6 +14,7 @@ import { controlsList, el } from './settings';
 export interface LobbyActions {
   /** Start the offline practice island (Phase 1). */
   practice(): void;
+  settings?(): void;
   quickPlay(mode: Mode): void;
   createLobby(config: LobbyConfig): void;
   joinLobby(code: string): void;
@@ -75,8 +76,8 @@ export function cleanInviteCode(raw: string): string {
 /** Local callsign check (the server repeats it). Returns error text or null. */
 export function callsignError(name: string): string | null {
   const n = name.trim();
-  if (n.length < 3) return 'Callsign needs at least 3 characters';
-  if (n.length > 16) return 'Callsign can be at most 16 characters';
+  if (n.length < 3) return 'Player name needs at least 3 characters';
+  if (n.length > 16) return 'Player name can be at most 16 characters';
   if (!CALLSIGN_RE.test(n)) return 'Use letters, digits, spaces, _ or -';
   return null;
 }
@@ -134,6 +135,9 @@ export class LobbyScreen {
   private joinCode = '';
   private callsignDraft: string | null = null;
   private callsignErr: string | null = null;
+  private nameInput: HTMLInputElement | null = null;
+  private nameSave: HTMLButtonElement | null = null;
+  private nameError: HTMLElement | null = null;
 
   /** Local countdown between server updates. */
   private countdownEnd = 0;
@@ -169,7 +173,7 @@ export class LobbyScreen {
     this.errorEl.hidden = true;
 
     this.body = el('div', 'hz-lobby-body');
-    inner.append(top, this.errorEl, this.body);
+    inner.append(top, this.errorEl, this.renderIdentity(), this.body);
 
     if (opts.returnUrl) {
       const back = el('a', 'hz-link-back', '← Back to game hall');
@@ -200,9 +204,9 @@ export class LobbyScreen {
 
   setIdentity(callsign: string): void {
     this.callsign = callsign;
-    this.callsignDraft = null;
+    if (this.callsignDraft?.trim() === callsign) this.callsignDraft = null;
     this.callsignErr = null;
-    if (this.view === 'home') this.render();
+    this.refreshIdentity();
   }
 
   setStatus(status: ConnectionStatus, message?: string): void {
@@ -288,32 +292,40 @@ export class LobbyScreen {
     if (d === null || d.trim() === this.callsign) return true;
     const err = callsignError(d) ?? this.actions.setCallsign(d.trim());
     this.callsignErr = err;
-    if (err) { this.render(); return false; }
+    if (err) { this.refreshIdentity(); return false; }
     this.callsign = d.trim();
     this.callsignDraft = null;
+    this.refreshIdentity();
     return true;
   }
 
-  private renderHome(): HTMLElement {
-    const grid = el('div', 'hz-lobby-grid');
+  private refreshIdentity(): void {
+    if (!this.nameInput || !this.nameSave || !this.nameError) return;
+    this.nameInput.value = this.callsignDraft ?? this.callsign;
+    this.nameError.textContent = this.callsignErr ?? '';
+    this.nameInput.classList.toggle('is-invalid', this.callsignErr !== null);
+    this.nameSave.disabled = !!callsignError(this.nameInput.value) || this.nameInput.value.trim() === this.callsign;
+  }
 
-    // ---- left: callsign + play
-    const play = el('div', 'hz-panel hz-card');
-    play.append(el('h2', 'hz-card-title', 'Play'));
-
-    const field = el('label', 'hz-field');
-    field.append(el('span', 'hz-field-label', 'Callsign'));
+  // This editor lives outside the rerendered lobby body, so countdown updates
+  // never interrupt typing or remove focus while a player is choosing a name.
+  private renderIdentity(): HTMLElement {
+    const field = el('div', 'hz-field hz-panel hz-card hz-profile');
+    field.append(el('span', 'hz-field-label', 'Player name'));
     const row = el('div', 'hz-card-row');
     const input = el('input', 'hz-input');
     input.type = 'text';
     input.maxLength = 16;
     input.spellcheck = false;
     input.autocomplete = 'off';
-    input.placeholder = 'Your callsign';
+    input.placeholder = 'Your player name';
+    input.setAttribute('aria-label', 'Player name');
+    input.id = 'hz-player-name';
     input.value = this.callsignDraft ?? this.callsign;
     guardKeys(input);
     const err = el('span', 'hz-field-error', this.callsignErr ?? '');
-    const save = button('Save', 'hz-btn hz-btn-small');
+    const save = button('Save name', 'hz-btn hz-btn-small');
+    this.nameInput = input; this.nameSave = save; this.nameError = err;
     const validate = () => {
       this.callsignDraft = input.value;
       const e = callsignError(input.value);
@@ -336,7 +348,19 @@ export class LobbyScreen {
     if (this.callsignErr) input.classList.add('is-invalid');
     row.append(input, save);
     field.append(row, err);
-    play.append(field);
+    if (this.actions.settings) row.append(button('Settings', 'hz-btn hz-btn-small', () => this.actions.settings?.()));
+    field.append(el('span', 'hz-profile-hint', 'Your custom name is saved on this device. You can change it while waiting for a match.'));
+    return field;
+  }
+
+  private renderHome(): HTMLElement {
+    const grid = el('div', 'hz-lobby-grid');
+
+    // ---- left: callsign + play
+    const play = el('div', 'hz-panel hz-card');
+    play.append(el('h2', 'hz-card-title', 'Play'));
+
+
 
     const practice = button('Practice (offline)', 'hz-btn hz-btn-big', () => this.actions.practice());
     practice.id = 'hz-play';

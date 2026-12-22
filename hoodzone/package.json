@@ -17,7 +17,8 @@
     "assets:check": "vitest run tests/assets.test.ts",
     "server": "tsx server/src/index.ts",
     "server:dev": "tsx watch server/src/index.ts",
-    "test:online": "vitest run --maxWorkers=2 tests/hosting.test.ts tests/net.test.ts tests/netclient.test.ts tests/net-hardening.test.ts tests/net-limits.test.ts tests/lobby.test.ts tests/lobby-review.test.ts tests/hall-exit.test.ts tests/e2e-match.test.ts"
+    "test:online": "vitest run --maxWorkers=2 tests/hosting.test.ts tests/net.test.ts tests/netclient.test.ts tests/net-hardening.test.ts tests/net-limits.test.ts tests/lobby.test.ts tests/lobby-review.test.ts tests/hall-exit.test.ts tests/e2e-match.test.ts tests/input-settings.test.ts tests/ui-format.test.ts tests/audio.test.ts",
+    "test:browser": "node --import tsx tests/profile-settings.browser.mjs"
   },
   "dependencies": {
     "three": "^0.187.0",

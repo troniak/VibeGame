@@ -193,6 +193,7 @@ kbd {
 /* ---------- Settings / pause menu ---------- */
 .hz-menu-backdrop {
   position: absolute;
+  z-index: 2;
   inset: 0;
   display: grid;
   place-items: center;
@@ -979,3 +980,9 @@ kbd {
 .boot-error { color: #ff6a3d; }
 
 .hz-hall-exit-note{font-size:13px;line-height:1.5;color:#d3b981;max-width:34rem}.hz-menu-actions button:disabled{opacity:.5;cursor:not-allowed}
+
+/* Persistent profile controls remain usable during queue countdown refreshes. */
+.hz-profile .hz-card-row { flex-wrap: wrap; }
+.hz-profile .hz-input { flex: 1 1 180px; min-width: 0; }
+.hz-profile-hint, .hz-settings-status { color: var(--hz-dim); font-size: 14px; line-height: 1.4; }
+.hz-settings-status { margin: 4px 0 0; }

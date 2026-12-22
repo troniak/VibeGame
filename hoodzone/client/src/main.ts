@@ -160,6 +160,8 @@ async function boot() {
       const qualityChanged = s.quality !== settings.quality;
       settings = s;
       session?.applySettings(s);
+      camera.fov = s.fov;
+      camera.updateProjectionMatrix();
       audio.setVolume(s.volume);
       if (qualityChanged) {
         world.setQuality(s.quality);
@@ -181,6 +183,7 @@ async function boot() {
     antialiasAtBoot: bootAntialias,
   });
   const start = new StartScreen(uiRoot, { onPlay: () => resume(), returnUrl, onReturn: returnToGameHall, canReturn: () => canExitToHall(exitState()) });
+  start.hide();
   const results = new ResultsScreen(uiRoot);
 
   // ---------- Online: guest identity, server connection, lobbies ----------
@@ -195,6 +198,7 @@ async function boot() {
 
   const lobby = new LobbyScreen(uiRoot, {
     practice: startPractice,
+    settings: () => { start.hide(); lobby.hide(); menu.open(false); },
     quickPlay: mode => queueQuickPlay(mode),
     createLobby: config => net?.send({ t: 'createLobby', config }),
     joinLobby: code => net?.send({ t: 'joinLobby', code }),
@@ -207,8 +211,12 @@ async function boot() {
       if (err) return err;
       const changed = name.trim() !== identity.callsign;
       identity = loadIdentity();
-      // The server learns the callsign in hello, so reconnect (outside a lobby) to use the new one.
-      if (changed && !inLobby) connectNet();
+      if (changed && net) {
+        net.identity.callsign = identity.callsign;
+        // Renaming an online guest keeps their socket, queue seat and countdown.
+        if (net.status === 'online') net.send({ t: 'setCallsign', name: identity.callsign });
+        else if (!session) connectNet();
+      }
       return null;
     },
   }, { returnUrl });
@@ -227,11 +235,15 @@ async function boot() {
       else if (st !== 'online' && inLobby && lastLobby?.kind === 'quickplay' && hallRoom !== null) pendingHallJoin = true;
     });
     n.on('welcome', m => {
-      lobby.setIdentity(m.name);
+      lobby.setIdentity(identity.callsign);
       if (pendingHallJoin) {
         pendingHallJoin = false;
         queueQuickPlay(lastLobby?.mode ?? DEFAULT_LOBBY_CONFIG.mode, n);
       }
+    });
+    n.on('callsign', m => {
+      if (n.welcome) n.welcome.name = m.name;
+      lobby.setIdentity(identity.callsign);
     });
     n.on('lobby', m => {
       inLobby = true;
@@ -289,6 +301,8 @@ async function boot() {
     if (!net || session) return;
     const sameIsland = m.island.seed === island.config.seed && m.island.size === island.config.size;
     if (!sameIsland) console.warn('Server island differs from the local one', m.island, island.config);
+    menu.close();
+    map.close();
     currentStart = m;
     inLobby = false;
     pendingRejoin = false;
@@ -449,7 +463,10 @@ async function boot() {
   }
 
   // The state flips to 'playing' only when the pointer actually locks.
-  const resume = () => apply(flow.resume());
+  const resume = () => {
+    if (!session) { menu.close(); lobby.show(); return; }
+    apply(flow.resume());
+  };
 
   listen(document, 'pointerlockchange', () => {
     if (document.pointerLockElement === renderer.domElement) apply(flow.locked());

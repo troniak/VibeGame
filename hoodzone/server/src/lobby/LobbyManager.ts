@@ -104,6 +104,15 @@ export class LobbyManager implements LobbyManagerApi {
 
   constructor(private readonly events: LobbyEvents, private readonly clock: Clock, private readonly rng: () => number = secureRandom) {}
 
+  /** Change only the display name; keep the seat, team and countdown intact. */
+  rename(playerId: string, name: string): void {
+    const lobby = this.byPlayer.get(playerId);
+    const member = lobby?.members.find(p => p.id === playerId);
+    if (!lobby || !member) return;
+    member.name = name;
+    this.events.lobbyChanged(this.view(lobby));
+  }
+
   quickPlay(guest: Guest, mode: Mode, hallRoom?: string): LobbyView {
     if (mode !== 'solo' && mode !== 'duos') throw new LobbyError('bad-message', 'Unknown mode');
     if (hallRoom !== undefined && (typeof hallRoom !== 'string' || !HALL_ROOM_RE.test(hallRoom))) {

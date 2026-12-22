@@ -354,6 +354,14 @@ export class GameServer {
       case 'hello':
         conn.error('bad-hello', 'Already said hello.');
         return;
+      case 'setCallsign': {
+        if (this.inMatch(conn)) return;
+        const taken = new Set([...this.players.values()].filter(other => other !== conn).map(other => other.name));
+        conn.name = uniqueName(msg.name, taken);
+        this.lobbies.rename(id, conn.name);
+        conn.send({ t: 'callsign', name: conn.name });
+        return;
+      }
       case 'quickPlay':
         if (this.inMatch(conn)) return;
         if (msg.hallRoom !== undefined && msg.hallRoom !== 'PUBLIC' && !this.takeJoinToken(conn.ip)) {

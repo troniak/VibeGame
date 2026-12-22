@@ -23,6 +23,13 @@ class MemoryStorage implements Storage {
 
 // ---------------- identity ----------------
 describe('identity', () => {
+  it('keeps a newly chosen name for this visit when an old stored identity is read-only', () => {
+    const stored = new MemoryStorage();
+    const before = loadIdentity(stored);
+    stored.setItem = () => { throw new Error('Storage quota'); };
+    expect(saveCallsign('New Class Name', stored)).toBeNull();
+    expect(loadIdentity(stored)).toEqual({ id: before.id, callsign: 'New Class Name' });
+  });
   it('creates, persists and reloads a guest identity', () => {
     const s = new MemoryStorage();
     const a = loadIdentity(s);
