@@ -14,7 +14,7 @@ const SLOTS=Object.keys(ITEMS);
 const HOSTED=Boolean(window.VIBE_HOSTED);
 const online={session:null,connected:false,peers:new Map(),pending:[],nextAction:1,version:-1,busy:false,sharedEdits:{},teleport:null,lastError:0};
 let lastPortalPosition=null,portalCooldown=2;
-let catalog={slots:[{number:1,id:'bedwars',name:'Bedwars Recreation',status:'ready',url:'https://bedwars-recreation-sky-lobby.hzhou8.chatgpt.site'}]};
+let catalog={"schema":1,"slots":[{"number":1,"id":"bedwars","name":"Bedwars Recreation","status":"ready","url":"https://bedwars-recreation-sky-lobby.hzhou8.chatgpt.site","description":"Step through to queue for 4v4v4v4 Bedwars. Every 16 players start a match immediately; after 30 seconds, bots fill empty spots. Private rooms stay together in their own queue. Match end returns you to the game hall."},{"number":2,"id":"hoodzone","name":"HoodZone","status":"ready","url":"https://vibegame-hoodzone.onrender.com","description":"Online battle royale on Kestrel Isle. Create a private HoodZone lobby and share its six-character code with your friend, or join Quick Play. Choose Duos to team up; bots fill the remaining spots."},{"number":3,"id":"skywars","name":"SkyWars","status":"ready","url":"https://vibegame-skygarden-lobby.hzhou8.chatgpt.site/skywars/","description":"Loot floating islands, bridge to center, and fight with your squad. One life, no beds. Bedwars bots fill 16-player matches after 30 seconds; full groups launch immediately, with separate overflow and private-room queues. Return to your hall after the match."}]};
 let seed=2379; function rng(){seed=(Math.imul(seed,1664525)+1013904223)|0;return(seed>>>0)/4294967296;}
 function textureAtlas(){let c=document.createElement('canvas');c.width=128;c.height=64;let p=c.getContext('2d');const base=['#8e9094','#84603d','#79ad45','#8b6842','#745436','#c09b60','#dacf93','#302440','#c84451','#427bd1','#59a449','#dac24d','#c73545','#356dd2','#4b9e41','#d4b33e','#e4b541','#d4dce2','#4dc9d3','#29b778','#4d853c','#b78059','#687684','#f1ede0','#d7523f','#b8e5ec','#b68a50','#54351f','#292944'];
 for(let t=0;t<29;t++){let ox=t%8*16,oy=Math.floor(t/8)*16;p.fillStyle=base[t];p.fillRect(ox,oy,16,16);for(let y=0;y<16;y++)for(let x=0;x<16;x++){let n=rng();p.fillStyle=n<.5?'rgba(0,0,0,'+(n*.26)+')':'rgba(255,255,255,'+((n-.5)*.3)+')';p.fillRect(ox+x,oy+y,1,1);}
@@ -46,10 +46,10 @@ else if(id==='heal'){p.fillStyle='#ff7183';p.fillRect(12,5,8,23);p.fillRect(5,12
 else {let colors={iron:'#d7e4ed',gold:'#ffcd5d',diamond:'#63dce8',emerald:'#54e69e'};col=colors[id]||'#fff';poly([[5,11],[12,5],[24,6],[29,13],[21,26],[11,26],[3,17]],col);poly([[6,11],[13,7],[23,8],[16,14]],'#fff7');}
 icons[id]=c.toDataURL();return icons[id];}
 const vert=`attribute vec3 aPos;attribute vec2 aUV;attribute float aShade;uniform mat4 uVP;uniform mat4 uModel;uniform vec3 uEye;varying vec2 vUV;varying float vShade;varying float vFog;void main(){vec4 w=uModel*vec4(aPos,1.0);gl_Position=uVP*w;vUV=aUV;vShade=aShade;vFog=clamp((distance(w.xyz,uEye)-55.0)/190.0,0.0,0.86);}`;
-const frag=`precision mediump float;uniform sampler2D uTex;uniform vec3 uTint;varying vec2 vUV;varying float vShade;varying float vFog;void main(){vec3 c=texture2D(uTex,vUV).rgb*vShade*uTint;gl_FragColor=vec4(mix(c,vec3(0.58,0.77,0.94),vFog),1.0);}`;
+const frag=`precision mediump float;uniform sampler2D uTex;uniform vec3 uTint;uniform float uGlow;varying vec2 vUV;varying float vShade;varying float vFog;void main(){vec3 c=texture2D(uTex,vUV).rgb*mix(vShade,1.0,uGlow)*uTint;gl_FragColor=vec4(mix(c,vec3(0.58,0.77,0.94),vFog*(1.0-uGlow)),1.0);}`;
 function shader(type,src){let s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));return s;}
 let program=gl.createProgram();gl.attachShader(program,shader(gl.VERTEX_SHADER,vert));gl.attachShader(program,shader(gl.FRAGMENT_SHADER,frag));gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));gl.useProgram(program);
-const loc={};for(const n of ['aPos','aUV','aShade'])loc[n]=gl.getAttribLocation(program,n);for(const n of ['uVP','uModel','uEye','uTint'])loc[n]=gl.getUniformLocation(program,n);
+const loc={};for(const n of ['aPos','aUV','aShade'])loc[n]=gl.getAttribLocation(program,n);for(const n of ['uVP','uModel','uEye','uTint','uGlow'])loc[n]=gl.getUniformLocation(program,n);
 gl.enable(gl.DEPTH_TEST);gl.enable(gl.CULL_FACE);gl.cullFace(gl.BACK);gl.clearColor(.58,.77,.94,1);
 const ID=new Float32Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]);
 function multiply(a,b){let o=new Float32Array(16);for(let c=0;c<4;c++)for(let r=0;r<4;r++)o[c*4+r]=a[r]*b[c*4]+a[4+r]*b[c*4+1]+a[8+r]*b[c*4+2]+a[12+r]*b[c*4+3];return o;}
@@ -298,16 +298,41 @@ window.addEventListener('pagehide',save);
 function portalURL(game){
  const url=new URL(game.url),local=/^(localhost|127\.0\.0\.1)$/.test(location.hostname),back=new URL(local?location.origin+location.pathname:'https://vibegame-skygarden-lobby.hzhou8.chatgpt.site/');
  back.searchParams.set('room',online.session?.room||'PUBLIC');back.searchParams.set('resume','1');url.searchParams.set('return',back.href);
- if(game.id==='bedwars'||url.hostname==='bedwars-recreation-sky-lobby.hzhou8.chatgpt.site'){
+ if(game.id==='bedwars'||game.id==='skywars'||url.hostname==='bedwars-recreation-sky-lobby.hzhou8.chatgpt.site'){
   url.searchParams.set('online','1');url.searchParams.set('autojoin','1');url.searchParams.set('room',online.session?.room||'PUBLIC');url.searchParams.set('name',online.session?.name||'Player');
  }
  return url.href;
 }
+function portalColor(game,number){
+ if(game.id==='bedwars')return [1.25,.28,1.9];
+ if(game.id==='hoodzone')return [.12,1.45,1.75];
+ if(game.id==='skywars')return [1.8,1.05,.16];
+ return [[1.4,.3,1.8],[.2,1.5,1.1],[1.7,.55,.2],[.3,.8,1.8]][number%4];
+}
 function renderPortals(){
- for(const s of VibeWorld.slots){const active=gameFor(s.number).status==='ready',pulse=active?1+.15*Math.sin(clock*3):.38;
-  const x=s.x+.5,z=s.z+.5,width=s.halfWidth*2-.05;
-  drawBox(active?18:7,s.acrossX?x-width/2:x-.06,1.02,s.acrossX?z-.06:z-width/2,s.acrossX?width:.12,3.95,s.acrossX?.12:width,0,[pulse,active?pulse:.65,active?pulse:1]);
+ gl.uniform1f(loc.uGlow,1);
+ for(const s of VibeWorld.slots){
+  const game=gameFor(s.number),active=game.status==='ready',x=s.x+.5,z=s.z+.5,width=s.halfWidth*2-.05;
+  if(Math.hypot(player.x-x,player.z-z)>85)continue;
+  const color=active?portalColor(game,s.number):[.32,.3,.4];
+  const panel=(lateral,y,w,h,depth,tint,forward=0)=>{
+   const cx=x+s.normalZ*lateral+s.normalX*forward,cz=z-s.normalX*lateral+s.normalZ*forward;
+   drawBox(active?23:7,cx-(s.acrossX?w:depth)/2,y,cz-(s.acrossX?depth:w)/2,s.acrossX?w:depth,h,s.acrossX?depth:w,0,tint);
+  };
+  const pulse=.55+.08*Math.sin(clock*3+s.number);
+  panel(0,1.02,width,3.95,.12,color.map(c=>c*pulse));
+  if(!active)continue;
+  panel(-width/2-.16,.86,.22,4.4,.24,color);panel(width/2+.16,.86,.22,4.4,.24,color);panel(0,5.03,width+.5,.22,.24,color);
+  for(let i=0;i<3;i++){
+   const y=1.1+((clock*.65+i*1.3)%3.8),wide=width*(.56+.36*Math.sin(clock*1.8+i));
+   for(const face of [-1,1])panel(Math.sin(clock*2+i)*.22,y,Math.abs(wide),.08,.025,color.map(c=>c*1.6),face*.08);
+  }
+  for(let i=0;i<10;i++){
+   const phase=clock*(.65+i*.035)+i*2.39+s.number,lat=Math.sin(phase)*width*.67,y=1+((clock*(.8+i*.05)+i*.43)%4.65),forward=Math.cos(phase*1.7)*.42;
+   panel(lat,y,.06+(i%3)*.018,.07,.07,i%3?color:[1.7,1.8,2],forward);
+  }
  }
+ gl.uniform1f(loc.uGlow,0);
 }
 function departForGame(){online.departing=true;if(online.session)fetch('/api/leave',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+online.session.token},body:'{}',keepalive:true}).catch(()=>{});}
 function checkPortals(dt){

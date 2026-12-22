@@ -16,6 +16,14 @@
       "status": "ready",
       "url": "https://vibegame-hoodzone.onrender.com",
       "description": "Online battle royale on Kestrel Isle. Create a private HoodZone lobby and share its six-character code with your friend, or join Quick Play. Choose Duos to team up; bots fill the remaining spots."
+    },
+    {
+      "number": 3,
+      "id": "skywars",
+      "name": "SkyWars",
+      "status": "ready",
+      "url": "https://vibegame-skygarden-lobby.hzhou8.chatgpt.site/skywars/",
+      "description": "Loot floating islands, bridge to center, and fight with your squad. One life, no beds. Bedwars bots fill 16-player matches after 30 seconds; full groups launch immediately, with separate overflow and private-room queues. Return to your hall after the match."
     }
   ]
 }

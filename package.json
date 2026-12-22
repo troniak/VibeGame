@@ -7,7 +7,9 @@
     "build": "node build.mjs",
     "start": "node server/local.mjs",
     "check": "node --check game.js && node --check world.js && node --check server/worker.js",
-    "test": "node build.mjs && node tests/server.mjs && node tests/lobby.cjs && node tests/online.cjs && node tests/performance.cjs"
+    "test": "node build.mjs && node tests/server.mjs && node tests/skywars-server.mjs && node tests/lobby.cjs && node tests/online.cjs && node tests/performance.cjs && node tests/skywars-browser.cjs",
+    "test:skywars": "node build.mjs && node tests/skywars-server.mjs",
+    "test:browser:skywars": "node tests/skywars-browser.cjs"
   },
   "devDependencies": {
     "playwright": "1.65.2"

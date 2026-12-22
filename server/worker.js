@@ -119,6 +119,10 @@ export async function liveCatalog(env={}){
 }
 export default {async fetch(request,env){try{
  const url=new URL(request.url);if(url.pathname.startsWith('/api/'))return await api(request,env);
+ if(url.pathname==='/skywars'||url.pathname.startsWith('/skywars/')){
+  const inner=new URL(request.url);inner.pathname=url.pathname.slice(8)||'/';
+  return await SKYWARS_SERVER.fetch(new Request(inner,request),env);
+ }
  const asset=ASSETS[url.pathname==='/'?'/index.html':url.pathname];if(!asset)return new Response('Not found',{status:404});
  return new Response(asset.body,{headers:{'Content-Type':asset.type,'Cache-Control':'no-cache','X-Content-Type-Options':'nosniff','Referrer-Policy':'same-origin'}});
 }catch(e){console.error('VibeGame:',e.message);return json({error:e.status?e.message:'The server had a problem. Reconnecting will retry your actions.'},e.status||500);}}};
