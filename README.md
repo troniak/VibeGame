@@ -108,6 +108,11 @@ Future games receive a `return` URL parameter when entered through a portal. The
 
 ## Rendering performance
 
+Movement-only online syncs use two database network trips: a joined session/world read, then
+one transactional batch that saves presence and returns current players plus the committed world.
+Building actions keep their version guards, numbered acknowledgements and durable room edits.
+`node tests/server.mjs` checks this path alongside shared builds, privacy and concurrent capacity.
+
 Block meshes are stored in 12-by-12 chunks. An edit rebuilds only its chunk and any neighboring
 chunk that shares an affected face. Shared snapshots update changed cells while retaining pending
 local actions; unchanged cells never dirty a mesh. Chunks outside the camera frustum are skipped.

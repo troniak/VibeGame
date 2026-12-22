@@ -28,6 +28,14 @@ assert.equal((await timed('join',{room:'ZZZZZZ'})).status,404);
 assert.equal((await call('sync',{})).status,401);
 assert.equal((await call('sync',{},alice.session,'POST','https://other.test')).status,403);
 const pose={x:1.5,y:1.005,z:13.5,yaw:0,pitch:-.9,selected:0};
+// Ordinary movement uses one joined read and one transactional batch, rather
+// than separate authentication, world, presence-write and presence-read trips.
+const normalDB=env.DB;let directReads=0,batches=0,inBatch=false;
+env.DB={...normalDB,prepare(sql){const q=normalDB.prepare(sql);return{bind(...args){q.bind(...args);return this;},first(){if(!inBatch)directReads++;return q.first();},all(){if(!inBatch)directReads++;return q.all();},run(){return q.run();}};},batch(statements){batches++;inBatch=true;try{return normalDB.batch(statements);}finally{inBatch=false;}}};
+const moving=await timed('sync',{version:0,pose},alice.session);
+assert.equal(moving.status,200);assert.equal(moving.you.x,pose.x);assert.equal(moving.you.z,pose.z);
+assert.equal(directReads,1,'authentication and current world are read together');assert.equal(batches,1,'presence and committed response use one D1 batch');
+env.DB=normalDB;
 const ray=W.raycast((x,y,z)=>base.get(W.key(x,y,z))?.id,pose,pose.yaw,pose.pitch);
 const target={x:ray.x+ray.normal[0],y:ray.y+ray.normal[1],z:ray.z+ray.normal[2]};const k=W.key(target.x,target.y,target.z);
 now+=250;let placed=await timed('sync',{version:0,pose,actions:[{id:1,type:'place',...target,block:2}]},alice.session);assert.equal(placed.ack,1);assert.equal(placed.corrected,false,'accepted poses do not cause stale-response rubber-banding');assert.equal(placed.edits[k],2);
