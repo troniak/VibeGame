@@ -36,7 +36,7 @@ export interface LobbyEvents {
 
 export interface LobbyManagerApi {
   /** Joins (or creates) the open Quick Play lobby for this mode. Countdown starts at the first human. */
-  quickPlay(guest: Guest, mode: Mode): LobbyView;
+  quickPlay(guest: Guest, mode: Mode, hallRoom?: string): LobbyView;
   createLobby(guest: Guest, config: LobbyConfig): LobbyView;
   /** Case-insensitive code. Throws LobbyError('not-found' | 'full' | 'in-match'). */
   joinByCode(guest: Guest, code: string): LobbyView;

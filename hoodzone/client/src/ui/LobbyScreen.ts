@@ -497,6 +497,12 @@ export class LobbyScreen {
     }
     left.append(head);
 
+    if (l.hallRoom !== undefined) {
+      left.append(el('div', 'hz-browser-meta', l.hallRoom === 'PUBLIC'
+        ? 'Joined automatically from the public game hall. Friends entering before this countdown ends join this match.'
+        : `Joined automatically from hall ${l.hallRoom}. Friends from this hall share this queue; other halls stay separate.`));
+    }
+
     if (l.countdown !== null) {
       this.countdownEl = el('div', 'hz-countdown');
       left.append(this.countdownEl);

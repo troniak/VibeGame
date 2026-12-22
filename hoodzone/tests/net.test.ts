@@ -115,6 +115,7 @@ describe('parseClientMessage', () => {
     expect(parseClientMessage(JSON.stringify({ t: 'hello', v: 1, id: ID_A, name: 'Hawk' }))).toEqual({ t: 'hello', v: 1, id: ID_A, name: 'Hawk' });
     expect(parseClientMessage('{"t":"ping","at":12.5}')).toEqual({ t: 'ping', at: 12.5 });
     expect(parseClientMessage('{"t":"quickPlay","mode":"duos"}')).toEqual({ t: 'quickPlay', mode: 'duos' });
+    expect(parseClientMessage('{"t":"quickPlay","mode":"solo","hallRoom":"ABC234"}')).toEqual({ t: 'quickPlay', mode: 'solo', hallRoom: 'ABC234' });
     expect(parseClientMessage(JSON.stringify({ t: 'createLobby', config: DEFAULT_LOBBY_CONFIG }))).toEqual({ t: 'createLobby', config: DEFAULT_LOBBY_CONFIG });
     expect(parseClientMessage(JSON.stringify({ t: 'updateLobby', config: DEFAULT_LOBBY_CONFIG }))?.t).toBe('updateLobby');
     expect(parseClientMessage('{"t":"joinLobby","code":"ABC234"}')).toEqual({ t: 'joinLobby', code: 'ABC234' });
@@ -132,6 +133,8 @@ describe('parseClientMessage', () => {
     const bad = [
       'not json', '[]', 'null', '{"t":"nope"}', '{"at":1}', '{"t":"ping","at":"1"}', '{"t":"ping"}',
       '{"t":"quickPlay","mode":"squads"}', '{"t":"joinLobby","code":""}', `{"t":"joinLobby","code":"${'A'.repeat(17)}"}`,
+      '{"t":"quickPlay","mode":"solo","hallRoom":""}', '{"t":"quickPlay","mode":"solo","hallRoom":"abc234"}',
+      '{"t":"quickPlay","mode":"solo","hallRoom":"ABC2345"}', '{"t":"quickPlay","mode":"solo","hallRoom":123456}',
       JSON.stringify({ t: 'hello', v: '1', id: ID_A, name: 'Hawk' }), JSON.stringify({ t: 'hello', v: 1, id: 'x'.repeat(65), name: 'Hawk' }),
       JSON.stringify({ t: 'createLobby', config: { ...DEFAULT_LOBBY_CONFIG, maxPlayers: 12 } }),
       JSON.stringify({ t: 'createLobby', config: { ...DEFAULT_LOBBY_CONFIG, stormSpeed: 'warp' } }),
@@ -287,6 +290,44 @@ describe('GameServer', () => {
     // Dropped after the linger time.
     await expect.poll(() => server.health().matches, { timeout: 2000 }).toBe(0);
   });
+
+  it('routes friends from the same hall into one match and isolates another hall over real sockets', async () => {
+    await server.stop();
+    let now = Date.now();
+    server = new GameServer({
+      port: 0, clock: { now: () => now },
+      matchFactory: opts => { const match = new FakeMatch(opts); matches.push(match); return match; },
+      botFactory: fakeBot,
+    });
+    port = await server.start();
+    const a = (await hello(ID_A, 'Hall Alice')).c;
+    const b = (await hello(ID_B, 'Hall Bob')).c;
+    const other = (await hello('guest_otherhall_000001', 'Other hall')).c;
+    a.send({ t: 'quickPlay', mode: 'solo', hallRoom: 'ABC234' });
+    const av = (await a.next('lobby')).lobby;
+    b.send({ t: 'quickPlay', mode: 'solo', hallRoom: 'ABC234' });
+    const bv = (await b.next('lobby')).lobby;
+    other.send({ t: 'quickPlay', mode: 'solo', hallRoom: 'DEF567' });
+    const ov = (await other.next('lobby')).lobby;
+    expect(bv.id).toBe(av.id); expect(ov.id).not.toBe(av.id);
+    expect(bv.hallRoom).toBe('ABC234'); expect(bv.members).toHaveLength(2);
+    expect(matches).toHaveLength(0);
+    now += 29_000;
+    await a.next('lobby', m => m.lobby.countdown === 1);
+    expect(matches).toHaveLength(0);
+    now += 1000;
+    const [sa, sb, so] = await Promise.all([a.next('matchStart'), b.next('matchStart'), other.next('matchStart')]);
+    expect(sa.start.matchId).toBe(sb.start.matchId);
+    expect(sa.start.matchId).not.toBe(so.start.matchId);
+    expect(sa.start.players.filter(p => !p.bot)).toHaveLength(2);
+    expect(sa.start.players.filter(p => p.bot)).toHaveLength(QUICK_PLAY_SIZE - 2);
+    expect(so.start.players.filter(p => !p.bot)).toHaveLength(1);
+    expect(sa.start.config.maxPlayers).toBe(QUICK_PLAY_SIZE);
+    a.send({ t: 'input', inputs: [{ seq: 1, dt: 1 / 30, buttons: 1, yaw: 0, pitch: 0, slot: 0, viewTick: 1 }] });
+    const together = matches.find(m => m.id === sa.start.matchId)!;
+    await expect.poll(() => together.inputs.length).toBe(1);
+    expect(matches.find(m => m.id === so.start.matchId)!.inputs).toHaveLength(0);
+  }, 10_000);
 
   it('disconnects players from their match on leaveMatch and socket close', async () => {
     const a = await hello(ID_A, 'Hawk');

@@ -22,8 +22,9 @@ import { NetGameSession } from './game/NetGameSession';
 import { NetClient } from './net/NetClient';
 import { loadIdentity, saveCallsign } from './net/identity';
 import { resolveServerUrl } from './net/serverUrl';
+import { hallRoomFromReturn, quickPlayForHall } from './net/hallQueue';
 import { GameAudio } from './audio/GameAudio';
-import type { MatchResult, MatchStart, Mode } from '../../shared/src/protocol';
+import { DEFAULT_LOBBY_CONFIG, type MatchResult, type MatchStart, type Mode } from '../../shared/src/protocol';
 import type { GameEvents, GameSessionApi, HitKind, Quality, Settings, SoundCue } from './types';
 
 const params = new URLSearchParams(location.search);
@@ -40,6 +41,7 @@ function readReturnUrl(): string | null {
 }
 
 const returnUrl = readReturnUrl();
+const hallRoom = hallRoomFromReturn(returnUrl);
 const islandSize = params.get('size') === '1500' ? 1500 : DEFAULT_ISLAND.size;
 const seed = Number.parseInt(params.get('seed') ?? '', 10);
 const island = createIsland({ seed: Number.isFinite(seed) ? seed : DEFAULT_ISLAND.seed, size: islandSize });
@@ -185,10 +187,15 @@ async function boot() {
   let identity = loadIdentity();
   const serverUrl = resolveServerUrl(location);
   let net: NetClient | null = null;
+  let pendingHallJoin = hallRoom !== null;
+
+  function queueQuickPlay(mode: Mode, connection = net): void {
+    connection?.send(quickPlayForHall(mode, hallRoom));
+  }
 
   const lobby = new LobbyScreen(uiRoot, {
     practice: startPractice,
-    quickPlay: mode => net?.send({ t: 'quickPlay', mode }),
+    quickPlay: mode => queueQuickPlay(mode),
     createLobby: config => net?.send({ t: 'createLobby', config }),
     joinLobby: code => net?.send({ t: 'joinLobby', code }),
     listLobbies: () => net?.send({ t: 'listLobbies' }),
@@ -217,8 +224,15 @@ async function boot() {
       lobby.setStatus(st, st === 'offline' ? 'Game server unreachable. Practice still works.' : undefined);
       // The server drops a player from the match when the socket closes, so a reconnect can't resume it.
       if (st !== 'online' && netSession) abortOnline('Lost connection to the game server.');
+      else if (st !== 'online' && inLobby && lastLobby?.kind === 'quickplay' && hallRoom !== null) pendingHallJoin = true;
     });
-    n.on('welcome', m => lobby.setIdentity(m.name));
+    n.on('welcome', m => {
+      lobby.setIdentity(m.name);
+      if (pendingHallJoin) {
+        pendingHallJoin = false;
+        queueQuickPlay(lastLobby?.mode ?? DEFAULT_LOBBY_CONFIG.mode, n);
+      }
+    });
     n.on('lobby', m => {
       inLobby = true;
       pendingRejoin = false;
@@ -231,7 +245,7 @@ async function boot() {
       if (pendingRejoin && (m.code === 'not-found' || m.code === 'full')) {
         // The custom lobby is gone (or full): queue Quick Play in the same mode instead.
         pendingRejoin = false;
-        n.send(quickPlayFallback(lastLobby));
+        queueQuickPlay(quickPlayFallback(lastLobby).mode, n);
         return;
       }
       pendingRejoin = false;
@@ -331,7 +345,8 @@ async function boot() {
     if (!net) return; // showLobby reconnected; the player picks again once online
     const msg = playAgainMessage(lastLobby, mode);
     pendingRejoin = msg.t === 'joinLobby';
-    net.send(msg);
+    if (msg.t === 'quickPlay') queueQuickPlay(msg.mode);
+    else net.send(msg);
   }
 
   function endOnline(result: MatchResult): void {

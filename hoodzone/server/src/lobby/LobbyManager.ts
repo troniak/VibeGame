@@ -4,7 +4,7 @@
  */
 import { randomInt } from 'node:crypto';
 import {
-  INVITE_ALPHABET, LOBBY_SIZES, QUICK_PLAY_COUNTDOWN, QUICK_PLAY_SIZE,
+  HALL_ROOM_RE, INVITE_ALPHABET, LOBBY_SIZES, QUICK_PLAY_COUNTDOWN, QUICK_PLAY_SIZE,
   type ErrorCode, type LobbyConfig, type LobbyMember, type LobbySummary, type LobbyView, type Mode,
 } from '../../../shared/src/protocol';
 import type { StormSpeed } from '../../../shared/src/rules';
@@ -88,27 +88,38 @@ interface Lobby {
   deadline: number | null;
   /** Last countdown second sent with lobbyChanged. */
   shownCountdown: number | null;
+  hallRoom?: string;
+}
+
+function quickPlayKey(mode: Mode, hallRoom?: string): string {
+  return hallRoom === undefined ? mode : `${mode}:${hallRoom}`;
 }
 
 export class LobbyManager implements LobbyManagerApi {
   private readonly lobbies = new Map<string, Lobby>();
   private readonly byCode = new Map<string, Lobby>();
   private readonly byPlayer = new Map<string, Lobby>();
-  private readonly openQuickPlay = new Map<Mode, Lobby>();
+  private readonly openQuickPlay = new Map<string, Lobby>();
   private nextId = 1;
 
   constructor(private readonly events: LobbyEvents, private readonly clock: Clock, private readonly rng: () => number = secureRandom) {}
 
-  quickPlay(guest: Guest, mode: Mode): LobbyView {
+  quickPlay(guest: Guest, mode: Mode, hallRoom?: string): LobbyView {
     if (mode !== 'solo' && mode !== 'duos') throw new LobbyError('bad-message', 'Unknown mode');
-    let lobby = this.openQuickPlay.get(mode);
+    if (hallRoom !== undefined && (typeof hallRoom !== 'string' || !HALL_ROOM_RE.test(hallRoom))) {
+      throw new LobbyError('bad-message', 'Invalid game hall room');
+    }
+    const key = quickPlayKey(mode, hallRoom);
+    let lobby = this.openQuickPlay.get(key);
     const current = this.byPlayer.get(guest.id);
     if (current && current === lobby) return this.view(lobby);
     this.leave(guest.id);
     if (!lobby) {
       lobby = this.newLobby('quickplay', quickPlayConfig(mode));
+      lobby.hallRoom = hallRoom;
+      if (hallRoom !== undefined && hallRoom !== 'PUBLIC') lobby.config.visibility = 'private';
       lobby.deadline = this.clock.now() + QUICK_PLAY_COUNTDOWN * 1000;
-      this.openQuickPlay.set(mode, lobby);
+      this.openQuickPlay.set(key, lobby);
     }
     this.addMember(lobby, guest);
     const view = this.view(lobby);
@@ -246,7 +257,8 @@ export class LobbyManager implements LobbyManagerApi {
   private drop(lobby: Lobby): void {
     this.lobbies.delete(lobby.id);
     this.byCode.delete(lobby.code);
-    if (this.openQuickPlay.get(lobby.config.mode) === lobby) this.openQuickPlay.delete(lobby.config.mode);
+    const key = quickPlayKey(lobby.config.mode, lobby.hallRoom);
+    if (this.openQuickPlay.get(key) === lobby) this.openQuickPlay.delete(key);
     for (const m of lobby.members) if (this.byPlayer.get(m.id) === lobby) this.byPlayer.delete(m.id);
   }
 
@@ -298,6 +310,7 @@ export class LobbyManager implements LobbyManagerApi {
       team: m.team,
       host: lobby.kind === 'custom' && seat === 0,
     }));
-    return { id: lobby.id, kind: lobby.kind, code: lobby.code, config: { ...lobby.config }, members, countdown: this.countdownOf(lobby) };
+    return { id: lobby.id, kind: lobby.kind, code: lobby.code, config: { ...lobby.config }, members, countdown: this.countdownOf(lobby),
+      ...(lobby.hallRoom === undefined ? {} : { hallRoom: lobby.hallRoom }) };
   }
 }

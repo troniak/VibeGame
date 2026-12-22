@@ -356,7 +356,11 @@ export class GameServer {
         return;
       case 'quickPlay':
         if (this.inMatch(conn)) return;
-        this.lobbies.quickPlay(guest, msg.mode);
+        if (msg.hallRoom !== undefined && msg.hallRoom !== 'PUBLIC' && !this.takeJoinToken(conn.ip)) {
+          conn.error('rate-limit', 'Too many private hall join attempts; wait a moment and try again.');
+          return;
+        }
+        this.lobbies.quickPlay(guest, msg.mode, msg.hallRoom);
         return;
       case 'createLobby':
         if (this.inMatch(conn)) return;

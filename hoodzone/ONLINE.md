@@ -3,13 +3,22 @@
 Public game: https://vibegame-hoodzone.onrender.com
 
 Hall portal 2 uses this live URL and supplies the original public/private hall's return link.
-To play together, choose **Create Lobby**, select **Duos** and **Private**, share the six-character
-HoodZone code, and start after your friend joins. The match code is separate from the hall room code.
+Entering from that portal automatically joins a Quick Play queue for the originating hall room.
+Friends from the same hall who enter before the shared 30-second countdown ends join the same
+match, without copying a separate HoodZone code. Private halls have isolated queues; the public
+hall has its own queue. The portal uses the game's existing default Solo mode; choosing Duos
+keeps the hall grouping, and friends must choose the same mode. A full or already-started match
+has a separate overflow/next queue, preserving the existing cap and match rules.
+
+Opening the game directly keeps its normal menu. For a manual team game, choose **Create Lobby**,
+select **Duos** and **Private**, share the six-character HoodZone code, and start after your friend
+joins. That match code is separate from the hall room code. Play Again and Quick Play fallbacks
+from a hall entry continue using the originating hall queue.
 
 Quick Play preserves the existing 25-player cap. Full batches launch immediately in separate
 matches; overflow players queue for another match, and bots fill its empty seats after the existing
 30-second countdown. Solo, Duos and private invite lobbies remain separate. Multiplayer regression
-tests verify capacity, overflow, bot fill, private-room isolation and independent match inputs.
+tests verify capacity, overflow, bot fill, hall grouping, private-room isolation and independent match inputs.
 
 ## Keep the game updated
 
