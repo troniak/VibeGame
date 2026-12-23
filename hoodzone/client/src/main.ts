@@ -208,6 +208,7 @@ async function boot() {
     startLobby: () => net?.send({ t: 'startLobby' }),
     leaveLobby: () => net?.send({ t: 'leaveLobby' }),
     setCallsign(name) {
+      if(window.VibeProfile?.token){void window.VibeProfile.rename(name).catch(error=>lobby.showError(String(error.message)));return null;}
       const err = saveCallsign(name);
       if (err) return err;
       const changed = name.trim() !== identity.callsign;
@@ -247,6 +248,7 @@ async function boot() {
       }
     });
     n.on('callsign', m => {
+      saveCallsign(m.name);identity=loadIdentity();n.identity.callsign=identity.callsign;
       if (n.welcome) n.welcome.name = m.name;
       lobby.setIdentity(identity.callsign);
     });

@@ -45,12 +45,14 @@ export async function api(request,env,now=Date.now()){
    if(!created)fail('Could not create a room. Please try again.',503);
   }else if(!/^[A-Z2-9]{6}$/.test(room))fail('Enter the six-character room code.');
   const row=await roomRow(db,room);if(!row)fail('That room code was not found. Check the code or create a room.',404);
-  const id=uid(),token=uid()+uid(),name=safeName(body.name),state={...W.destinations.spawn,selected:0};
+  const profile=await VIBE_PROFILES.identify(db,body.profileToken);
+  const id=uid(),token=uid()+uid(),name=safeName(profile?.username||body.name),state={...W.destinations.spawn,selected:0};
   const r=await db.prepare('INSERT INTO vibe_players (id,token_hash,room,name,state,seen) SELECT ?,?,?,?,?,? WHERE ? = ? OR (SELECT count(*) FROM vibe_players WHERE room = ? AND seen > ?) < ?').bind(id,await hash(token),room,name,JSON.stringify(state),now,room,PUBLIC_ROOM,room,now-PRESENT_MS,CAPACITY).run();
   if(!r.meta.changes)fail('This room has 16 players. Create another room or try again later.',409);
   return json({session:{id,token,room,name,roomType:room===PUBLIC_ROOM?'public':'private'},...snapshot(row,await activePlayers(db,room,now),id)});
  }
  const self=await authenticate(db,request);
+ if(url.pathname==='/api/profile-name'){const profile=await VIBE_PROFILES.identify(db,body.profileToken);if(!profile)fail('Link a valid profile.',401);const name=safeName(profile.username);await db.prepare('UPDATE vibe_players SET name=? WHERE id=?').bind(name,self.id).run();return json({name});}
  if(url.pathname==='/api/leave'){await db.prepare('UPDATE vibe_players SET seen = ? WHERE id = ?').bind(now-PRESENT_MS-1,self.id).run();return json({left:true});}
  if(url.pathname!=='/api/sync')return json({error:'Unknown endpoint.'},404);
  let row={code:self.room,version:self.room_version,data:self.room_data};if(row.data==null)fail('This room no longer exists.',404);

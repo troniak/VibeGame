@@ -152,3 +152,8 @@ streaks and trusted result validation. `tests/profiles-browser.cjs` checks the r
 profile page, editing, mobile layout and restore. `tests/bedwars-profiles.mjs` can
 verify a separately built Bedwars checkout using `BEDWARS_SOURCE`. HoodZone's
 online test suite includes its authoritative profile bridge checks.
+
+Your saved profile username supplies the lobby and every game name when you join.
+Linked HoodZone name edits update the shared profile. Rename on the Profile page
+to use the same name in Bedwars, HoodZone and SkyWars; active match rosters retain
+the name they started with until the next game.

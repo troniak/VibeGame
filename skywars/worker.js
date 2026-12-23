@@ -106,7 +106,7 @@ export async function api(request,env,now=Date.now()){
  if(!body||typeof body!=='object'||Array.isArray(body))fail('Invalid game request.');
  let path=url.pathname.slice(5),db=env.DB;
  if(path==='join'){
-  let id=uid(),token=uid()+uid(),name=safeName(body.name),mode=body.mode==='easy'?'easy':'normal';const profile=await VIBE_PROFILES.identify(db,body.profileToken);
+  let id=uid(),token=uid()+uid(),name=safeName(body.name),mode=body.mode==='easy'?'easy':'normal';const profile=await VIBE_PROFILES.identify(db,body.profileToken);if(profile)name=safeName(profile.username);
   const privateRoom=String(body.room||'').toUpperCase();if(privateRoom&&privateRoom!=='PUBLIC'&&!/^[A-Z2-9]{6}$/.test(privateRoom))fail('Invalid private room code.');
   const lobby=privateRoom&&privateRoom!=='PUBLIC'?'private:'+privateRoom+':'+mode:mode,session={id,name,mode,lobby};
   let r=await mutateLobby(db,mode,data=>{if(data.players.length>=MAX_WAITING)fail('This lobby is full. Try again in 30 seconds.',409);let team=data.players.length<16?balance(data.players):-1;data.players.push({id,name,team,seen:now,...(profile?{profileId:profile.id}:{})});},now,lobby);
@@ -117,7 +117,7 @@ export async function api(request,env,now=Date.now()){
  let session=await getSession(db,request,now);const guardedReturn=path==='return';let eligibleReturnMatch=null;
  if(path==='profile'){
   const profile=await VIBE_PROFILES.identify(db,body.profileToken);if(!profile)fail('Link a valid profile first.',401);
-  const r=await mutateLobby(db,session.mode,data=>{const p=data.players.find(p=>p.id===session.id);if(p)p.profileId=profile.id;return data.assignments[session.id];},now,session.lobby||session.mode);
+  const r=await mutateLobby(db,session.mode,data=>{const p=data.players.find(p=>p.id===session.id);if(p){p.profileId=profile.id;p.name=safeName(profile.username);}return data.assignments[session.id];},now,session.lobby||session.mode);
   if(r.result)await locked(r.result.id,async()=>{for(let n=0;n<8;n++){const row=await room(db,r.result.id),data=JSON.parse(row.data),p=data.roster.find(p=>p.id===session.id);if(p)p.profileId=profile.id;const ok=await db.prepare('UPDATE sky_rooms SET data=?,version=version+1 WHERE id=? AND version=?').bind(JSON.stringify(data),row.id,row.version).run();if(ok.meta.changes){matchCache(db).delete(row.id);return;}}fail('Profile link is busy. Try again.',409);});
   return json({profileLinked:true});
  }

@@ -35,6 +35,7 @@ const createProfile=async username=>(await hall.fetch(new Request('https://vibe.
 const profileA=await createProfile('Sky Alice'),profileB=await createProfile('Sky Bob');
 const a=await call('join',{name:'Friend A',room:'SKY234',profileToken:profileA.token}),b=await call('join',{name:'Friend B',room:'SKY234',profileToken:profileB.token});
 for(let i=0;i<3;i++){now+=10000;await call('lobby',{},a.session);await call('lobby',{},b.session);}
+assert.equal(a.session.name,'Sky Alice');assert.equal(b.session.name,'Sky Bob');
 const match=await call('lobby',{},a.session),peer=await call('lobby',{},b.session);assert.equal(match.match.id,peer.match.id);assert.equal(match.snapshot.players,2);assert.equal(match.snapshot.actors.filter(p=>!p.humanId).length,14);assert.notEqual(match.match.team,peer.match.team);assert.equal(new Set(match.snapshot.actors.map(p=>p.team)).size,16);
 const another=await call('join',{name:'Other',room:'ZZZ234'});assert.equal((await call('lobby',{},another.session)).match,undefined);
 const full=[];for(let i=0;i<18;i++)full.push(await call('join',{name:'Batch'+i}));const first=await call('lobby',{},full[0].session);assert.equal(first.snapshot.players,16);assert.equal(first.snapshot.actors.filter(p=>!p.humanId).length,0);assert.equal((await call('lobby',{},full[16].session)).players.length,2,'overflow stays in the next queue');

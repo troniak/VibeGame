@@ -49,7 +49,9 @@ function createOnlineMatch(roster,mode){
 const INPUT_KEYS=new Set(['KeyW','KeyA','KeyS','KeyD','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','KeyQ','KeyE','Space','ShiftLeft','ShiftRight','ControlLeft','ControlRight']);
 function acceptInput(id,raw={},actions=[]){let h=bots.find(b=>b.humanId===id);if(!h)return;
  let number=(v,lo,hi,fallback)=>Number.isFinite(v)?clamp(v,lo,hi):fallback;
- h.input={keys:Object.fromEntries(Object.entries(raw.keys||{}).filter(([k,v])=>INPUT_KEYS.has(k)&&v===true)),buttons:{0:raw.buttons?.[0]===true,2:raw.buttons?.[2]===true},yaw:number(raw.yaw,-1e6,1e6,h.input.yaw),pitch:number(raw.pitch,-1.54,1.54,0),selected:Math.floor(number(raw.selected,0,9,0)),bridgeAssist:raw.bridgeAssist!==false,ui:['playing','chat','inventory','shop','chest','pause','death','spectating','gameover'].includes(raw.ui)?raw.ui:'playing'};h.inputAt=elapsed;
+ if(raw.inputSeq===undefined||Number.isSafeInteger(raw.inputSeq)&&raw.inputSeq>=0&&raw.inputSeq>=(h.inputSerial||0)){
+ h.input={keys:Object.fromEntries(Object.entries(raw.keys||{}).filter(([k,v])=>INPUT_KEYS.has(k)&&v===true)),buttons:{0:raw.buttons?.[0]===true,2:raw.buttons?.[2]===true},yaw:number(raw.yaw,-1e6,1e6,h.input.yaw),pitch:number(raw.pitch,-1.54,1.54,0),selected:Math.floor(number(raw.selected,0,9,0)),bridgeAssist:raw.bridgeAssist!==false,ui:['playing','chat','inventory','shop','chest','pause','death','spectating','gameover'].includes(raw.ui)?raw.ui:'playing'};h.inputAt=elapsed;if(Number.isSafeInteger(raw.inputSeq))h.inputSerial=raw.inputSeq;
+ }
  for(let a of actions.slice(0,40)){if(!Number.isSafeInteger(a.id)||a.id<=h.ack||a.id>h.ack+100)continue;h.ack=a.id;if(h.eliminated&&a.type!=='chat'||h.hp<=0&&a.type!=='chat')continue;
   humanContext(h,()=>{
    let validIndex=Number.isInteger(a.index)&&a.index>=0&&a.index<36,near=nearestChest(),merchant=npcs.find(n=>dist(h,n)<5&&Math.abs(h.y-n.y)<3);

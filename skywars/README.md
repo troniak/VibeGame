@@ -59,3 +59,12 @@ including its physical block and ender-pearl clutch behavior. Only their
 objectives change to looting and solo opponents. `tests/skywars-bots.mjs` checks
 unchanged inherited clutch code, all four personalities, paid rescue attempts
 and checkpoint continuity using the real SkyWars simulation.
+
+Online walking/jumping uses Bedwars’ shared client motion code with bounded jump
+phase smoothing and swept correction collisions. Incoming builds that intersect
+a predicted pose recover the client to a clear position without deleting blocks.
+Damage, teleports and match results remain authoritative. The solo HUD is cached,
+nameplates update at 20 Hz, and chest/ring details are camera-culled.
+`tests/motion-collision.cjs`, `tests/skywars-client.cjs` and
+`tests/skywars-latency.cjs` cover bridge edits, collision sweeps, solo spectator
+messages, HUD updates, and real walking/jumping under injected network latency.

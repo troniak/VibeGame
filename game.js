@@ -294,6 +294,7 @@ window.addEventListener('blur',()=>{if(state==='playing')pause();else clearInput
 document.addEventListener('visibilitychange',()=>{if(document.hidden){if(state==='playing')pause();save();}});
 window.addEventListener('pagehide',save);
 
+window.addEventListener('vibegame-profile',e=>{if(online.session&&e.detail.profile)online.session.name=e.detail.profile.username;});
 // ----- Circular game hall and shared online rooms -----
 function portalURL(game){
  const url=new URL(game.url),local=/^(localhost|127\.0\.0\.1)$/.test(location.hostname),back=new URL(local?location.origin+location.pathname:'https://vibegame-skygarden-lobby.hzhou8.chatgpt.site/');

@@ -22,6 +22,18 @@ export async function buildSkywars(){
  let html=source.replaceAll('Bedwars Recreation','SkyWars').replaceAll("https://bedwars-recreation-sky-lobby.hzhou8.chatgpt.site'","https://vibegame-skygarden-lobby.hzhou8.chatgpt.site/skywars/'");
  html=html.replace(/<script\b[^>]*data-game="bedwars"[^>]*><\/script>\s*/gi,'');
  html=html.replaceAll("'/api/","'/skywars/api/");
+ // Solo messages and a single cached scoreboard, rather than a hidden 16-team HUD.
+ html=html.replace("'SPECTATING '+TEAM[h.team].name.toUpperCase()+' · Your team can still win'","'SPECTATING · You are eliminated · Last player standing wins'");
+ html=html.replace("TEAM[s.winner].name.toUpperCase()+' TEAM WINS'","TEAM[s.winner].name.toUpperCase()+' WINS'");
+ html=html.replace("announce(TEAM[player.team].name.toUpperCase()+' TEAM\\n'+(r.match.mode==='easy'?'Easy · 3-minute build phase':'Normal · all teams active'))","announce('SOLO SKYWARS\\nLast player standing wins')");
+ html=html.replace("'Invite link copied. Friends can choose your team in the lobby.'","'Invite link copied. Friends join the same solo match as opponents.'").replace("'Share this page’s address. Pick the same mode and team to join together.'","'Share this page’s address to join the same solo queue.'");
+ html=html.replace("if(h.hp<=0&&!s.winner)","if(h.hp<=0&&(s.winner===null||s.winner===undefined))");
+ html=html.replace("playerEliminated?bots.find(b=>b.team===myTeam()&&b.hp>0&&b.respawn<=0)","playerEliminated?bots.find(b=>b.hp>0&&b.respawn<=0)");
+ html=html.replace(/^ hudHTML\('scoreboard',.*$/m," hudHTML('scoreboard',skyScoreboard());");
+ html=html.replace('const planes=viewPlanes(vp);','const planes=viewPlanes(vp);skyViewPlanes=planes;');
+ html=html.replace("let labels=[];function nameplate", "if(performance.now()-skyLabelAt>=50){skyLabelAt=performance.now();let labels=[];function nameplate");
+ html=html.replace("$('entityLabels').innerHTML=labels.join('');", "$('entityLabels').innerHTML=labels.join('');}");
+
  html=html.replaceAll('for(let team=0;team<4;team++)','for(let team=0;team<TEAM.length;team++)');
  html=html.replace('function canLeaveToHall(){','function canLeaveToHall(){return true;');
  html=html.replace("let spawn=basePoint(row.team,(b.member-1.5)*1.5,4)","let spawn=basePoint(row.team,0,0)");
