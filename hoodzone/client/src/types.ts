@@ -5,6 +5,7 @@
  *   ui/      (Hud, MapOverlay, SettingsMenu, StartScreen, styles)
  *   main.ts  wires them together (renderer, loop, pointer lock, Esc/M routing).
  */
+import type { Surface } from './game/surface';
 import type * as THREE from 'three';
 import type { AmmoType, RarityId, WeaponId } from '../../shared/src/weapons';
 import type { Island } from '../../shared/src/island';
@@ -100,6 +101,8 @@ export interface InputApi {
 export interface WeaponSlotView { weapon: WeaponId; rarity: RarityId; name: string; ammoInMag: number; magSize: number }
 
 export interface HudState {
+  /** What you are standing on, for footsteps (absent: dirt). */
+  surface?: Surface;
   hp: number;            // 0–100
   armor: number;         // 0–150 (3 plates × 50)
   plates: number;        // spare plates carried, 0–8
@@ -171,6 +174,10 @@ export type SoundCue =
   | { kind: 'reload'; weapon: WeaponId }
   /** Your shot connected (hitmarker / headshot / armor crack / armor break / kill). */
   | { kind: 'hit'; hit: HitKind }
+  /** A spent casing (or shotgun shell) bounced off the floor. */
+  | { kind: 'casing'; surface: Surface; shell: boolean; x: number; y: number; z: number }
+  /** The sights came up (on) or down. */
+  | { kind: 'ads'; on: boolean }
   | { kind: 'hurt' }
   | { kind: 'pickup' }
   | { kind: 'plate' }

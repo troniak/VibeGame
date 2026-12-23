@@ -360,7 +360,8 @@ describe('Gulag', () => {
     expect(m.match.inspect('b')!.zone).toBe('gulag');
     const inGulagFrom = m.snaps.get('b')!.length;
     // d picks up floor loot and opens a container while b and c are in the arena.
-    const item = [...m.match.loot.floor.values()].find(f => f.item.kind !== 'weapon')!;
+    const item = [...m.match.loot.floor.values()].find(f => f.item.kind !== 'weapon'
+      && !m.match.island.buildings.some(b => Math.abs(f.x - b.x) < b.w / 2 + 2 && Math.abs(f.z - b.z) < b.d / 2 + 2))!;
     teleport(m.match, 'd', item.x, item.z + 1.2, 0);
     m.step();
     m.match.pushInputs('d', [next('d', BTN.interact, 0, -0.6)]);

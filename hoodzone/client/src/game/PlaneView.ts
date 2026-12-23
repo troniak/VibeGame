@@ -5,6 +5,7 @@
  */
 import * as THREE from 'three';
 import type { AssetManagerApi } from '../types';
+import { bayEye, CargoBay } from './cargoBay';
 
 /** Engine centres (model space), matching tools/assets/hz/props.py plane() and procedural buildPlane(). */
 export const PLANE_ENGINES: readonly [number, number, number][] = [
@@ -22,13 +23,17 @@ export class PlaneView {
   private readonly props: THREE.Object3D[] = [];
   private readonly disposables: { dispose(): void }[] = [];
   private spin = 0;
+  /** Everything seen from outside; hidden while you ride in the bay. */
+  private readonly exterior = new THREE.Group();
+  private bay: CargoBay | null = null;
 
-  constructor(scene: THREE.Scene, assets: AssetManagerApi) {
+  constructor(scene: THREE.Scene, private readonly assets: AssetManagerApi) {
     this.root.name = 'drop-plane';
     this.root.rotation.order = 'YXZ';
     const model = assets.create('plane');
     model.traverse(o => { o.castShadow = true; });
-    this.root.add(model);
+    this.root.add(this.exterior);
+    this.exterior.add(model);
 
     // Spinning propellers: three dark blades plus a faint motion-blur disc.
     const bladeGeo = new THREE.BoxGeometry(0.22, 3.4, 0.06);
@@ -52,7 +57,7 @@ export class PlaneView {
       const disc = new THREE.Mesh(discGeo, discMat);
       disc.position.z = -0.05;
       prop.add(hub, disc);
-      this.root.add(prop);
+      this.exterior.add(prop);
       this.props.push(prop);
     }
 
@@ -63,7 +68,7 @@ export class PlaneView {
       this.disposables.push(mat, geo);
       const m = new THREE.Mesh(geo, mat);
       m.position.set(x, y, z);
-      this.root.add(m);
+      this.exterior.add(m);
     };
     light(0xff3030, -14, 1.2, -1.5);
     light(0x30ff60, 14, 1.2, -1.5);
@@ -71,6 +76,30 @@ export class PlaneView {
 
     this.root.visible = false;
     scene.add(this.root);
+  }
+
+  /** Ride inside: swap the exterior for the cargo bay (built on first use) with this many other jumpers. */
+  board(passengers: number): void {
+    if (!this.bay) { this.bay = new CargoBay(this.assets, passengers); this.root.add(this.bay.root); }
+    this.bay.root.visible = true;
+    this.exterior.visible = false;
+  }
+
+  /** Out of the plane: free the bay and show the exterior again. */
+  leave(): void {
+    this.bay?.dispose();
+    this.bay = null;
+    this.exterior.visible = true;
+  }
+
+  /** Someone else jumped. */
+  jumpOne(): void { this.bay?.jumpOne(); }
+  updateBay(dt: number, canJump: boolean): void { this.bay?.update(dt, canJump); }
+
+  /** Eye position inside the bay, in world space. `k`: 0 = mid-cabin, 1 = at the ramp. */
+  bayEye(k: number, out: THREE.Vector3): THREE.Vector3 {
+    this.root.updateWorldMatrix(true, false);
+    return this.root.localToWorld(bayEye(k, out));
   }
 
   /** Place the plane (body centre at y) or hide it (pos = null). */
@@ -86,6 +115,7 @@ export class PlaneView {
   }
 
   dispose(): void {
+    this.leave();
     this.root.removeFromParent();
     for (const d of this.disposables) d.dispose();
     this.disposables.length = 0;

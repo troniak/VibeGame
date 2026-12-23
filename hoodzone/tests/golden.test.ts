@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createIsland, type Island } from '../shared/src/island';
+import { islandSolids } from '../shared/src/solids';
 import { generateLoot, type LootItem } from '../shared/src/loot';
 
 /**
@@ -57,6 +58,17 @@ function goldenHashes(island: Island): Record<string, string> {
   out.bridges = h.hex();
 
   h = new Hasher();
+  const solids = islandSolids(island).solids;
+  for (const s of solids) { h.nums([s.minX, s.maxX, s.minY, s.maxY, s.minZ, s.maxZ, s.slope ?? 0, s.thick ?? 0]); h.str(s.mat); }
+  h.num(solids.length);
+  out.solids = h.hex();
+
+  h = new Hasher();
+  for (const p of island.props!) { h.str(p.kind); h.nums([p.x, p.y, p.z, p.yaw, p.color]); }
+  h.num(island.props!.length);
+  out.props = h.hex();
+
+  h = new Hasher();
   const trees = island.treeSpots(3420);
   for (const t of trees) h.nums([t.x, t.z, t.y, t.scale]);
   h.num(trees.length);
@@ -74,12 +86,12 @@ function goldenHashes(island: Island): Record<string, string> {
 }
 
 const GOLDEN: Record<string, Record<string, string>> = {
-  '1/1000': { heights: '6f621ba3', layout: '257fb1c3', buildings: '9c242837', bridges: 'a39d85d9', trees: '2f226394', loot: '18bff4b1' },
-  '7/1000': { heights: '184fd07b', layout: 'e417cc23', buildings: '7f13d8c8', bridges: 'c8a0e083', trees: '719e7c1c', loot: '4cca4aeb' },
-  '42/1000': { heights: '9f7d04ab', layout: '7616d51d', buildings: '2bf18322', bridges: 'bc779a4a', trees: '62c829b2', loot: 'e133a797' },
-  '1/1500': { heights: '6f621ba3', layout: '3e0de802', buildings: '88383870', bridges: 'fb4a315c', trees: 'cdb3c1e3', loot: '78f58c02' },
-  '7/1500': { heights: '184fd07b', layout: 'bfc80086', buildings: '9b12a6a1', bridges: '2fc2f8cf', trees: 'c5a99f50', loot: '8c416376' },
-  '42/1500': { heights: '9f7d04ab', layout: 'f406f75c', buildings: '4221bf59', bridges: 'd2c72912', trees: '00d0ea81', loot: '2aecd51f' },
+  '1/1000': { heights: '5713e32c', layout: '257fb1c3', buildings: '82f14d39', bridges: 'a39d85d9', solids: '9fd0dd5c', props: 'd45a0387', trees: 'eab51bc0', loot: 'cda036da' },
+  '7/1000': { heights: 'e7a0c856', layout: 'e417cc23', buildings: '19327eaa', bridges: 'c8a0e083', solids: '84eb5fd1', props: '193915fd', trees: 'e172435c', loot: 'bd724162' },
+  '42/1000': { heights: '36363195', layout: '7616d51d', buildings: '5dfb79a8', bridges: 'bc779a4a', solids: 'ebb67b1e', props: '4ddae06c', trees: 'ea0b62c7', loot: '8286a93c' },
+  '1/1500': { heights: '40359b27', layout: '3e0de802', buildings: 'e802e5eb', bridges: 'fb4a315c', solids: 'f0200cc8', props: '97e32b61', trees: '85f88e9e', loot: '56dbfa53' },
+  '7/1500': { heights: '69bc82b6', layout: 'bfc80086', buildings: 'f3d24663', bridges: '2fc2f8cf', solids: '0a966576', props: 'c2eb428e', trees: 'af54c7dd', loot: 'e1c3f855' },
+  '42/1500': { heights: 'c36093e3', layout: 'f406f75c', buildings: 'bf7bc15a', bridges: 'd2c72912', solids: 'df4a9dec', props: 'f65def20', trees: '9c44e273', loot: 'ee7b96ad' },
 };
 
 describe('world generation golden hashes (cross-engine determinism)', () => {

@@ -18,7 +18,7 @@
  */
 import type { HitKind, HudState, SoundCue } from '../types';
 import { CanopyBed, PlaneBed, StormBed, WindBed } from './beds';
-import { playCrackle, playDeploy, playEject, playFire, playHit, playHurt, playLand, playMedkit, playPickup, playPlate, playReload, playStep, playUi } from './cues';
+import { playAds, playCasing, playCrackle, playDeploy, playEject, playFire, playHit, playHurt, playLand, playMedkit, playPickup, playPlate, playReload, playStep, playUi } from './cues';
 import { clamp, FootstepTracker, spatialize } from './mix';
 import { Synth } from './synth';
 
@@ -120,6 +120,12 @@ export class GameAudio {
         }
         case 'reload': playReload(s, cue.weapon); break;
         case 'hit': playHit(s, cue.hit); break;
+        case 'casing': {
+          const L = this.listener;
+          playCasing(s, cue.surface, cue.shell, spatialize(L.x, L.y, L.z, L.yaw, cue.x, cue.y, cue.z));
+          break;
+        }
+        case 'ads': playAds(s, cue.on); break;
         case 'hurt': playHurt(s); break;
         case 'pickup': playPickup(s); break;
         case 'plate': playPlate(s); break;
@@ -150,7 +156,7 @@ export class GameAudio {
 
       if (hud && !this.held) {
         const step = this.steps.update(hud.x, hud.z, dt, !!hud.air || !!hud.spectating);
-        if (step) playStep(s, hud.downed ? step.gain * 0.4 : step.gain, step.sprint, step.foot);
+        if (step) playStep(s, hud.downed ? step.gain * 0.4 : step.gain, step.sprint, step.foot, hud.surface);
         if (hud.storm?.inStorm) {
           this.crackleIn -= dt;
           if (this.crackleIn <= 0) { playCrackle(s, 1); this.crackleIn = 0.08 + Math.random() * 0.45; }

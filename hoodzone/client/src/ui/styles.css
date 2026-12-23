@@ -981,6 +981,41 @@ kbd {
 
 .hz-hall-exit-note{font-size:13px;line-height:1.5;color:#d3b981;max-width:34rem}.hz-menu-actions button:disabled{opacity:.5;cursor:not-allowed}
 
+/* Final-kill replay and victory dance */
+.hz-ceremony {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding-bottom: 8vh;
+  pointer-events: none;
+  color: #fff;
+  font-family: var(--hz-font);
+  text-transform: uppercase;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.65);
+}
+.hz-ceremony[hidden] { display: none; }
+.hz-ceremony::before, .hz-ceremony::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 9vh;
+  background: #05070a;
+}
+.hz-ceremony::before { top: 0; }
+/* Tall enough for the caption, so it never covers the characters. */
+.hz-ceremony::after { bottom: 0; height: 21vh; }
+.hz-ceremony b, .hz-ceremony span { position: relative; z-index: 1; }
+.hz-ceremony b { font-size: clamp(32px, 4.2vw, 64px); font-weight: 800; line-height: 0.95; letter-spacing: 0.03em; }
+.hz-ceremony.is-dance b { color: var(--hz-accent); }
+.hz-ceremony span { font-size: clamp(17px, 1.9vw, 27px); font-weight: 700; letter-spacing: 0.05em; }
+.hz-ceremony small { position: absolute; bottom: 3.4vh; z-index: 1; font-size: 15px; opacity: 0.75; text-transform: none; }
+
 /* Persistent profile controls remain usable during queue countdown refreshes. */
 .hz-profile .hz-card-row { flex-wrap: wrap; }
 .hz-profile .hz-input { flex: 1 1 180px; min-width: 0; }

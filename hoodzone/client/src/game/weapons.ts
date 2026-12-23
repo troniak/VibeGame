@@ -4,6 +4,7 @@
  */
 import * as THREE from 'three';
 import type { Island } from '../../../shared/src/island';
+import { islandSolids } from '../../../shared/src/solids';
 import type { LootItem } from '../../../shared/src/loot';
 import { HEALTH } from '../../../shared/src/rules';
 import {
@@ -13,9 +14,10 @@ import {
 } from '../../../shared/src/weapons';
 import type { AssetManagerApi, GameEvents, HitKind, InputApi, Settings } from '../types';
 import { ShotEffects } from './effects';
-import { type Aabb, clamp, damp, DEG, rayAabb, rayHeightfield, sampleCone, strongerHit } from './math';
+import { clamp, damp, DEG, rayHeightfield, sampleCone, strongerHit } from './math';
 import type { PropColliders } from './colliders';
 import type { Player } from './player';
+import { floorAt, shotSurface } from './surface';
 import type { TargetManager } from './targets';
 import { ViewModel } from './viewmodel';
 
@@ -121,18 +123,6 @@ export class Inventory {
 
 export type WorldHitKind = 'terrain' | 'water' | 'building' | 'prop';
 
-const aabbCache = new WeakMap<Island, Aabb[]>();
-function buildingBoxes(island: Island): Aabb[] {
-  let boxes = aabbCache.get(island);
-  if (!boxes) {
-    boxes = island.buildings.map(b => ({
-      minX: b.x - b.w / 2, maxX: b.x + b.w / 2, minY: b.y - 2, maxY: b.y + b.h, minZ: b.z - b.d / 2, maxZ: b.z + b.d / 2,
-    }));
-    aabbCache.set(island, boxes);
-  }
-  return boxes;
-}
-
 /** Closest terrain / water / building / prop (trees, rocks, crates) hit along a ray (dir unit length), or null. */
 export function traceWorld(
   island: Island, o: THREE.Vector3, d: THREE.Vector3, maxT: number, props: PropColliders | null = null,
@@ -144,10 +134,8 @@ export function traceWorld(
     const ground = island.heightAt(o.x + d.x * terrainT, o.z + d.z * terrainT);
     best = { t: terrainT, kind: ground < 0 && y <= 0.05 ? 'water' : 'terrain' };
   }
-  for (const box of buildingBoxes(island)) {
-    const t = rayAabb(o, d, box, best ? best.t : maxT);
-    if (t !== null && t > 0 && (!best || t < best.t)) best = { t, kind: 'building' };
-  }
+  const s = islandSolids(island).raycast(o, d, best ? best.t : maxT);
+  if (s !== null && (!best || s < best.t)) best = { t: s, kind: 'building' };
   if (props) {
     const t = props.raycast(o, d, best ? best.t : maxT);
     if (t !== null && (!best || t < best.t)) best = { t, kind: 'prop' };
@@ -223,8 +211,11 @@ export class WeaponSystem {
   constructor(private readonly o: WeaponSystemOptions) {
     this.settings = o.settings;
     this.props = o.colliders ?? null;
-    this.viewmodel = new ViewModel(o.camera, o.assets);
-    this.effects = new ShotEffects(o.scene);
+    this.effects = new ShotEffects(o.scene, {
+      floor: (x, y, z) => floorAt(o.island, this.props, x, y, z),
+      onCasing: (p, surface, shell) => o.events.onSound({ kind: 'casing', surface, shell, x: p.x, y: p.y, z: p.z }),
+    });
+    this.viewmodel = new ViewModel(o.camera, o.assets, this.effects);
     this.syncWeapon();
   }
 
@@ -343,7 +334,9 @@ export class WeaponSystem {
     this.updateChannel(dt, input);
 
     // --- ADS ---
+    const wasAds = this.ads;
     this.ads = !!slot && input.down('Mouse2') && !this.reloading && !player.sprinting && !player.vaulting;
+    if (this.ads !== wasAds) this.o.events.onSound({ kind: 'ads', on: this.ads });
     this.adsT = clamp(this.adsT + (this.ads ? 1 : -1) * ADS_SPEED * dt, 0, 1);
 
     // --- Reload key ---
@@ -471,7 +464,7 @@ export class WeaponSystem {
         this.end.copy(hit.point);
       } else if (world) {
         this.end.copy(this.origin).addScaledVector(this.dir, world.t);
-        this.effects.impact(this.end, world.kind === 'water' ? 0xd8ecf5 : world.kind === 'building' || world.kind === 'prop' ? 0xb9b4aa : 0xb8a888, world.kind === 'water' ? 0.7 : 0.45);
+        this.effects.strike(this.end, this.dir, world.kind === 'water' ? 'water' : shotSurface(island, this.props, this.end, this.dir));
       } else {
         this.end.copy(this.origin).addScaledVector(this.dir, def.maxRange);
       }

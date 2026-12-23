@@ -6,14 +6,19 @@
 import * as THREE from 'three';
 import type { WeaponId } from '../../../shared/src/weapons';
 import type { AssetManagerApi } from '../types';
-import { glowTexture } from './effects';
+import { WEAPONS } from '../../../shared/src/weapons';
+import { glowTexture, starburstTexture, type ShotEffects } from './effects';
 import { clamp, damp, smoothstep01 } from './math';
+import { fitOptic, type Optic } from './optics';
 
 const HIP_POS = new THREE.Vector3(0.17, -0.16, -0.36);
 const HIP_ROT = new THREE.Euler(0, 0.05, 0);
 /** Distance in front of the eye where the 'ads' socket sits while aiming. */
 const ADS_DIST = 0.3;
 const RAISE_TIME = 0.28;
+const FLASH_TIME = 0.055;
+/** Ejection port in weapon space, about where every receiver has it. */
+const PORT = new THREE.Vector3(0.032, 0.085, -0.05);
 
 export interface ViewModelFrame {
   /** 0 = hip, 1 = fully aimed. */
@@ -36,7 +41,15 @@ export class ViewModel {
   private model: THREE.Object3D | null = null;
   private muzzle: THREE.Object3D | null = null;
   private readonly adsOffset = new THREE.Vector3();
-  private readonly flashSprite: THREE.Sprite;
+  private readonly flash = new THREE.Group();
+  private readonly flashMats: THREE.SpriteMaterial[];
+  private optic: Optic | null = null;
+  /** Casings waiting for the pump, bolt or cylinder to throw them out: seconds left and how hard. */
+  private readonly ejects: { t: number; weapon: WeaponId; speed: number }[] = [];
+  private wasReloading = false;
+  private readonly at = new THREE.Vector3();
+  private readonly right = new THREE.Vector3();
+  private readonly up = new THREE.Vector3();
   private readonly flashLight: THREE.PointLight;
   private flashTime = 0;
   private kickT = 0;
@@ -50,7 +63,7 @@ export class ViewModel {
   private readonly armRight: THREE.Object3D | null;
   private readonly armLeft: THREE.Object3D | null;
 
-  constructor(camera: THREE.Camera, private readonly assets: AssetManagerApi) {
+  constructor(private readonly camera: THREE.PerspectiveCamera, private readonly assets: AssetManagerApi, private readonly effects: ShotEffects | null = null) {
     this.holder.name = 'viewmodel';
     camera.add(this.holder);
     const arms = assets.create('arms');
@@ -61,11 +74,17 @@ export class ViewModel {
     });
     this.armRight = arms.getObjectByName('arm_right') ?? null;
     this.armLeft = arms.getObjectByName('arm_left') ?? null;
-    this.flashSprite = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: glowTexture(), color: 0xffc35a, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    // Starburst with a soft halo behind it.
+    this.flashMats = [starburstTexture(), glowTexture()].map((map, i) => new THREE.SpriteMaterial({
+      map, color: i ? 0xff9a3a : 0xffe2a8, opacity: i ? 0.55 : 1, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false,
     }));
-    this.flashSprite.scale.setScalar(0.18);
-    this.flashSprite.visible = false;
+    this.flashMats.forEach((m, i) => {
+      const sprite = new THREE.Sprite(m);
+      sprite.scale.setScalar(i ? 0.5 : 0.34);
+      sprite.renderOrder = 15;
+      this.flash.add(sprite);
+    });
+    this.flash.visible = false;
     // The light stays in the scene permanently (intensity 0 when idle) so toggling it never forces shader recompiles.
     this.flashLight = new THREE.PointLight(0xffb84a, 0, 6, 2);
     this.flashLight.position.set(0, 0.05, -0.6);
@@ -78,8 +97,12 @@ export class ViewModel {
   setWeapon(id: WeaponId | null): void {
     if (id === this.weapon && this.model) return;
     this.weapon = id;
+    this.ejects.length = 0;
+    this.wasReloading = false;
     if (this.model) this.holder.remove(this.model);
-    this.flashSprite.removeFromParent();
+    this.optic?.dispose();
+    this.optic = null;
+    this.flash.removeFromParent();
     this.armRight?.removeFromParent();
     this.armLeft?.removeFromParent();
     this.model = null;
@@ -111,14 +134,17 @@ export class ViewModel {
       parent?.add(model);
     }
 
+    this.optic = fitOptic(model, id);
+    model.traverse(o => { o.frustumCulled = false; });
+
     this.attachArm(this.armRight, this.assets.socket(model, 'grip') ?? model);
     this.attachArm(this.armLeft, this.assets.socket(model, 'support') ?? model);
 
     this.muzzle = this.assets.socket(model, 'muzzle');
     const flashParent = this.muzzle ?? model;
-    if (!this.muzzle) this.flashSprite.position.set(0, 0.03, -0.6);
-    else this.flashSprite.position.set(0, 0, -0.04);
-    flashParent.add(this.flashSprite);
+    if (!this.muzzle) this.flash.position.set(0, 0.03, -0.6);
+    else this.flash.position.set(0, 0, -0.04);
+    flashParent.add(this.flash);
   }
 
   private attachArm(arm: THREE.Object3D | null, at: THREE.Object3D): void {
@@ -130,15 +156,44 @@ export class ViewModel {
 
   /** Brief muzzle flash and a visual kick scaled by weapon recoil (degrees). */
   fire(recoilDeg: number): void {
-    this.flashTime = 0.05;
-    this.flashSprite.material.rotation = Math.random() * Math.PI * 2;
+    this.flashTime = FLASH_TIME;
+    this.flashMats[0].rotation = Math.random() * Math.PI * 2;
+    this.flash.scale.setScalar(0.8 + Math.random() * 0.45);
+    if (this.weapon) {
+      const mode = WEAPONS[this.weapon].mode;
+      // A revolver keeps its brass until the reload.
+      if (this.weapon !== 'bulldog') this.ejects.push({ t: mode === 'pump' ? 0.4 : mode === 'bolt' ? 0.66 : 0, weapon: this.weapon, speed: 1 });
+    }
     this.kickT = clamp(this.kickT + 0.35 + recoilDeg * 0.12, 0, 1.4);
+  }
+
+  private updateEjects(dt: number, reloading: boolean): void {
+    if (reloading && !this.wasReloading && this.weapon === 'bulldog') {
+      for (let i = 0; i < 6; i++) this.ejects.push({ t: 0.36 + i * 0.03, weapon: 'bulldog', speed: 0.35 });
+    }
+    this.wasReloading = reloading;
+    for (let i = this.ejects.length - 1; i >= 0; i--) {
+      const e = this.ejects[i];
+      if ((e.t -= dt) > 0) continue;
+      this.ejects.splice(i, 1);
+      if (!this.effects) continue;
+      this.ejectionPort(this.at, this.right, this.up);
+      this.effects.casing(this.at, this.right, this.up, e.weapon, e.speed);
+    }
   }
 
   /** World position of the muzzle (for tracers). Falls back to a point in front of the camera. */
   muzzleWorld(out: THREE.Vector3, camera: THREE.Camera): THREE.Vector3 {
     if (this.muzzle) return this.muzzle.getWorldPosition(out);
     return camera.localToWorld(out.set(0.15, -0.12, -0.8));
+  }
+
+  /** Ejection port position and the weapon's right / up axes in world space (for casings). */
+  ejectionPort(at: THREE.Vector3, right: THREE.Vector3, up: THREE.Vector3): void {
+    this.holder.updateWorldMatrix(true, false);
+    this.holder.localToWorld(at.copy(PORT));
+    right.setFromMatrixColumn(this.holder.matrixWorld, 0).normalize();
+    up.setFromMatrixColumn(this.holder.matrixWorld, 1).normalize();
   }
 
   get raising(): boolean { return this.raiseT < 1; }
@@ -148,6 +203,7 @@ export class ViewModel {
     this.setWeapon(null);
     this.holder.removeFromParent();
     this.flashLight.dispose();
+    for (const m of this.flashMats) m.dispose();
   }
 
   update(dt: number, f: ViewModelFrame): void {
@@ -166,7 +222,8 @@ export class ViewModel {
     const a = smoothstep01(f.adsT);
     const hipW = 1 - a;
     const p = this.holder.position;
-    const adsX = -this.adsOffset.x, adsY = -this.adsOffset.y, adsZ = -ADS_DIST - this.adsOffset.z;
+    const aim = this.optic?.aim ?? this.adsOffset, eye = this.optic?.eyeDistance(this.camera.fov) ?? ADS_DIST;
+    const adsX = -aim.x, adsY = -aim.y, adsZ = -eye - aim.z;
     p.set(
       HIP_POS.x * hipW + adsX * a,
       HIP_POS.y * hipW + adsY * a,
@@ -185,8 +242,8 @@ export class ViewModel {
     r.x -= 0.35 * this.sprintT; r.y += 0.5 * this.sprintT; r.z += 0.25 * this.sprintT;
 
     // Recoil kick: back and up.
-    p.z += 0.05 * this.kickT * (1 - 0.5 * a);
-    r.x += 0.09 * this.kickT * (1 - 0.6 * a);
+    p.z += (this.optic ? 0.05 * hipW + 0.012 * a : 0.05 * (1 - 0.5 * a)) * this.kickT;
+    r.x += (this.optic ? 0.09 * hipW + 0.006 * a : 0.09 * (1 - 0.6 * a)) * this.kickT;
 
     // Pump / bolt cycle: a quick dip after the shot.
     if (f.cycle !== null) {
@@ -212,8 +269,10 @@ export class ViewModel {
     if (this.flashTime > 0) {
       this.flashTime -= dt;
       const on = this.flashTime > 0;
-      this.flashSprite.visible = on;
+      this.flash.visible = on;
       this.flashLight.intensity = on ? 3 : 0;
     }
+    this.updateEjects(dt, f.reload !== null);
+    this.optic?.update(a, this.camera.fov, Math.max(0, this.flashTime / FLASH_TIME));
   }
 }

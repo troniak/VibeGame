@@ -2,6 +2,7 @@
  * One-shot sound recipes: everything is synthesized from oscillators and filtered noise.
  */
 import { WEAPONS, type WeaponId } from '../../../shared/src/weapons';
+import type { Surface } from '../game/surface';
 import type { HitKind } from '../types';
 import { semis, type Spatial } from './mix';
 import type { Synth, Voice } from './synth';
@@ -66,6 +67,34 @@ export function playFire(s: Synth, weapon: WeaponId, sp: Spatial | null): void {
 export function click(s: Synth, v: Voice, t: number, f: number, g: number, d = 0.025): void {
   s.noise(v, t, { filter: 'bandpass', f, q: 3, a: 0.0005, d, g });
   s.tone(v, t, { type: 'triangle', f: f * 1.7, a: 0.0005, d: d * 0.6, g: g * 0.25 });
+}
+
+/** Brass tinkling on a hard floor, thudding on soft ground; shotgun shells are plastic and duller. */
+export function playCasing(s: Synth, surface: Surface, shell: boolean, sp: Spatial): void {
+  if (sp.gain < 0.02) return;
+  const soft = surface === 'grass' || surface === 'dirt' || surface === 'water';
+  const v = s.voice({ group: 'casing', priority: 0, gain: (soft ? 0.05 : 0.16) * sp.gain, pan: sp.pan, cutoff: sp.cutoff });
+  const t = s.now;
+  if (shell || soft) {
+    s.noise(v, t, { filter: 'bandpass', f: shell ? 1100 : 700, q: 2, d: 0.04, g: 0.6 });
+    if (shell && !soft) s.noise(v, t + 0.11, { filter: 'bandpass', f: 1300, q: 2, d: 0.03, g: 0.35 });
+    return;
+  }
+  const f = (surface === 'wood' ? 3100 : 4300) * (0.9 + Math.random() * 0.25);
+  // Two or three quickening bounces, each a pair of inharmonic partials.
+  for (const [at, g] of [[0, 0.5], [0.09, 0.3], [0.15, 0.18]] as const) {
+    s.tone(v, t + at, { type: 'sine', f: f * (1 + at * 0.4), d: 0.09, g });
+    s.tone(v, t + at, { type: 'sine', f: f * 1.63, d: 0.05, g: g * 0.6 });
+    s.noise(v, t + at, { filter: 'highpass', f: 6000, d: 0.008, g: g * 0.5 });
+  }
+}
+
+/** Sights up: a soft cloth-and-latch click; down is lower and quieter. */
+export function playAds(s: Synth, on: boolean): void {
+  const v = s.voice({ group: 'ads', priority: 1, gain: on ? 0.2 : 0.13 });
+  const t = s.now;
+  s.noise(v, t, { filter: 'bandpass', f: on ? 1500 : 1000, q: 1, a: 0.01, d: 0.06, g: 0.3 });
+  click(s, v, t + 0.05, on ? 2300 : 1500, 0.45, 0.018);
 }
 
 // ---------- Reload ----------
@@ -238,14 +267,30 @@ export function playLand(s: Synth): void {
 
 // ---------- Footsteps ----------
 
-export function playStep(s: Synth, gain: number, sprint: boolean, foot: 0 | 1): void {
+/** Heel thud (Hz, decay, level), scuff (band Hz, decay, level) and top-end grit per surface. */
+interface StepProfile { thudF: number; thudD: number; thudG: number; scuffF: number; scuffD: number; scuffG: number; gritF: number; gritG: number; ring?: number }
+export const STEP_PROFILES: Record<Surface, StepProfile> = {
+  grass: { thudF: 78, thudD: 0.06, thudG: 0.4, scuffF: 2600, scuffD: 0.12, scuffG: 0.32, gritF: 5200, gritG: 0.14 },
+  dirt: { thudF: 90, thudD: 0.07, thudG: 0.6, scuffF: 900, scuffD: 0.09, scuffG: 0.5, gritF: 3500, gritG: 0.12 },
+  concrete: { thudF: 125, thudD: 0.04, thudG: 0.55, scuffF: 1700, scuffD: 0.045, scuffG: 0.6, gritF: 4600, gritG: 0.2 },
+  wood: { thudF: 165, thudD: 0.11, thudG: 0.85, scuffF: 520, scuffD: 0.07, scuffG: 0.55, gritF: 2600, gritG: 0.06 },
+  metal: { thudF: 150, thudD: 0.08, thudG: 0.5, scuffF: 2100, scuffD: 0.06, scuffG: 0.5, gritF: 5200, gritG: 0.14, ring: 640 },
+  water: { thudF: 70, thudD: 0.08, thudG: 0.35, scuffF: 1300, scuffD: 0.22, scuffG: 0.7, gritF: 3000, gritG: 0.25 },
+};
+
+export function playStep(s: Synth, gain: number, sprint: boolean, foot: 0 | 1, surface: Surface = 'dirt'): void {
   const v = s.voice({ group: 'step', priority: 1, gain: 0.32 * gain });
   const t = s.now;
   const j = 0.9 + Math.random() * 0.2;
+  const p = STEP_PROFILES[surface];
   // Heel thud plus gritty scuff; alternate feet differ slightly.
-  s.tone(v, t, { type: 'sine', f: (foot ? 85 : 95) * j, f1: 55, d: 0.07, g: 0.6 });
-  s.noise(v, t, { filter: 'bandpass', f: (sprint ? 1100 : 800) * j, q: 1.2, a: 0.003, d: sprint ? 0.07 : 0.09, g: 0.5 });
-  s.noise(v, t + 0.025, { filter: 'highpass', f: 3500 * j, d: 0.03, g: 0.12 });
+  s.tone(v, t, { type: 'sine', f: p.thudF * (foot ? 0.95 : 1.05) * j, f1: p.thudF * 0.6, d: p.thudD, g: p.thudG });
+  s.noise(v, t, { filter: 'bandpass', f: p.scuffF * (sprint ? 1.25 : 1) * j, q: 1.2, a: 0.003, d: p.scuffD * (sprint ? 0.8 : 1), g: p.scuffG });
+  s.noise(v, t + 0.025, { filter: 'highpass', f: p.gritF * j, d: 0.03, g: p.gritG });
+  if (p.ring) {
+    s.tone(v, t, { type: 'triangle', f: p.ring * j, d: 0.16, g: 0.1 });
+    s.tone(v, t, { type: 'sine', f: p.ring * 2.76 * j, d: 0.1, g: 0.06 });
+  }
 }
 
 // ---------- Storm crackle ----------

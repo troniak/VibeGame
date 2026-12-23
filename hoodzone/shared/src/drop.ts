@@ -9,7 +9,9 @@
  * time), so the cycle is safe whichever module loads first.
  */
 import { dcos, dexp, dhypot, dsin } from './detmath';
+import type { PropColliders } from './colliders';
 import type { Island } from './island';
+import { islandSolids } from './solids';
 import {
   createMoveState, MAX_STEP_DT, PLAYER_RADIUS, pushCircleOutOfRect, STAND_EYE, STAND_HEIGHT, STEP_HEIGHT, SWIM_FEET,
 } from './movement';
@@ -219,7 +221,7 @@ export function heightAboveGround(island: Island, s: MoveState): number {
  * Advance one input in freefall or under the parachute. Mutates `s`. Returns whether the player landed
  * (air becomes null; no fall damage) or the parachute opened on this step. No-op for other air phases.
  */
-export function stepAir(island: Island, s: MoveState, input: PlayerInput): { landed: boolean; deployed: boolean } {
+export function stepAir(island: Island, s: MoveState, input: PlayerInput, props: PropColliders | null = null): { landed: boolean; deployed: boolean } {
   const result = { landed: false, deployed: false };
   if (s.air !== 'freefall' && s.air !== 'parachute') return result;
   const dt = clamp(Number.isFinite(input.dt) ? input.dt : 0, 0, MAX_STEP_DT);
@@ -277,15 +279,11 @@ export function stepAir(island: Island, s: MoveState, input: PlayerInput): { lan
   let nz = s.z + s.vz * dt;
   let ny = s.y + s.vy * dt;
 
-  // Building walls (same rule as stepMove): slide along walls the body overlaps vertically.
+  // Building walls (same rule as stepMove): slide along whatever the body overlaps vertically.
+  const solids = islandSolids(island);
   for (let iter = 0; iter < 2; iter++) {
-    for (const b of island.buildings) {
-      const top = b.y + b.h;
-      if (top <= s.y + STEP_HEIGHT || b.y >= s.y + STAND_HEIGHT) continue;
-      if (Math.abs(nx - b.x) > b.w / 2 + PLAYER_RADIUS + 1 || Math.abs(nz - b.z) > b.d / 2 + PLAYER_RADIUS + 1) continue;
-      const p = pushCircleOutOfRect(nx, nz, PLAYER_RADIUS, b.x - b.w / 2, b.z - b.d / 2, b.x + b.w / 2, b.z + b.d / 2);
-      if (p) { nx = p.x; nz = p.z; }
-    }
+    const p = solids.push(nx, nz, PLAYER_RADIUS, s.y + STEP_HEIGHT, s.y + STAND_HEIGHT);
+    nx += p.x; nz += p.z;
   }
 
   // Island bounds (same as stepMove).
@@ -294,7 +292,8 @@ export function stepAir(island: Island, s: MoveState, input: PlayerInput): { lan
   nz = clamp(nz, -lim, lim);
 
   // --- Landing ---
-  const surface = island.surfaceAt(nx, nz, Math.max(s.y, ny));
+  const from = Math.max(s.y, ny);
+  const surface = Math.max(island.surfaceAt(nx, nz, from), props ? props.topAt(nx, nz, from + STEP_HEIGHT) : -Infinity);
   const water = surface < SWIM_FEET + 0.4;
   const ground = Math.max(surface, SWIM_FEET);
   if (ny <= ground) {

@@ -3,9 +3,10 @@
  * Position is the feet. Yaw follows the HUD convention: 0 = facing north (-z), increasing clockwise toward east (+x).
  */
 import * as THREE from 'three';
-import type { Island, Building } from '../../../shared/src/island';
+import type { Island } from '../../../shared/src/island';
+import { islandSolids, type SolidSet } from '../../../shared/src/solids';
 import type { InputApi, Settings } from '../types';
-import { clamp, damp, DEG, fallDamage, pushCircleOutOfRect, smoothstep01 } from './math';
+import { clamp, damp, DEG, fallDamage, smoothstep01 } from './math';
 import type { PropColliders } from './colliders';
 
 const RADIUS = 0.35;
@@ -74,13 +75,13 @@ export class Player {
   private sinceJump = Infinity;
   private vault: VaultState | null = null;
   private settings: Settings;
-  private readonly walls: Building[];
+  private readonly solids: SolidSet;
   /** Static world props (trees, rocks, crates, caches); null = buildings and terrain only. */
   private props: PropColliders | null;
 
   constructor(private readonly island: Island, settings: Settings, colliders: PropColliders | null = null) {
     this.settings = settings;
-    this.walls = island.buildings;
+    this.solids = islandSolids(island);
     this.props = colliders;
   }
 
@@ -93,6 +94,12 @@ export class Player {
     if (!this.props) return y;
     const t = this.props.topAt(x, z, fromY + STEP);
     return t > y ? t : y;
+  }
+
+  /** Lowest underside over the body at or above `fromY`: floors, roofs, container tops. */
+  private ceiling(x: number, z: number, fromY: number): number {
+    const r = RADIUS * 0.9, y = this.solids.ceilingAt(x, z, r, fromY);
+    return this.props ? Math.min(y, this.props.ceilingAt(x, z, r, fromY)) : y;
   }
 
   applySettings(s: Settings): void { this.settings = s; }
@@ -157,7 +164,9 @@ export class Player {
     const wl = Math.hypot(wx, wz);
     if (wl > 0) { wx /= wl; wz /= wl; }
 
-    this.crouching = !this.swimming && (input.down('KeyC'));  // not Ctrl: Ctrl+W closes the tab
+    // C, not Ctrl: Ctrl+W closes the tab. Stay crouched while something overhead leaves no room to stand.
+    const lowRoof = this.crouching && this.ceiling(this.pos.x, this.pos.z, this.pos.y + CROUCH_HEIGHT - 0.05) < this.pos.y + STAND_HEIGHT;
+    this.crouching = !this.swimming && (input.down('KeyC') || lowRoof);
     const wantSprint = input.down('ShiftLeft') || input.down('ShiftRight');
     this.sprinting = wantSprint && fwd > 0 && !opts.ads && opts.canSprint && !this.crouching;
 
@@ -204,16 +213,11 @@ export class Player {
     let nz = this.pos.z + this.vel.z * dt;
     let ny = this.pos.y + this.vel.y * dt;
 
-    // Walls: buildings whose roof is out of step reach and that overlap our body vertically.
+    // Walls, door edges, furniture: building solids taller than a step that overlap our body vertically.
     const height = this.crouching ? CROUCH_HEIGHT : STAND_HEIGHT;
     for (let iter = 0; iter < 2; iter++) {
-      for (const b of this.walls) {
-        const top = b.y + b.h;
-        if (top <= this.pos.y + STEP || b.y >= this.pos.y + height) continue;
-        if (Math.abs(nx - b.x) > b.w / 2 + RADIUS + 1 || Math.abs(nz - b.z) > b.d / 2 + RADIUS + 1) continue;
-        const p = pushCircleOutOfRect(nx, nz, RADIUS, b.x - b.w / 2, b.z - b.d / 2, b.x + b.w / 2, b.z + b.d / 2);
-        if (p) { nx = p.x; nz = p.z; }
-      }
+      const p = this.solids.push(nx, nz, RADIUS, this.pos.y + STEP, this.pos.y + height);
+      nx += p.x; nz += p.z;
       // Props taller than a step: tree trunks, crates, rocks. Slides like the building walls.
       if (this.props) {
         const push = this.props.overlapCircle(nx, nz, RADIUS, this.pos.y + STEP, this.pos.y + height);
@@ -225,6 +229,12 @@ export class Player {
     const lim = this.island.half - 1;
     nx = clamp(nx, -lim, lim);
     nz = clamp(nz, -lim, lim);
+
+    // Ceilings: a jump stops where the head meets the floor above.
+    if (ny > this.pos.y) {
+      const top = this.ceiling(nx, nz, this.pos.y + height - 0.05) - height;
+      if (ny > top) { ny = Math.max(this.pos.y, top); this.vel.y = Math.min(this.vel.y, 0); }
+    }
 
     // Ground.
     const fromY = Math.max(this.pos.y, ny);
@@ -276,12 +286,11 @@ export class Player {
     // Highest walkable surface at (x, z) that is no higher than maxTop (terrain always counts).
     const surf = (x: number, z: number) => this.surface(x, z, maxTop - STEP);
     const props = this.props;
-    // A building wall (or prop: tree trunk, big rock) too tall to vault, overlapping the body between
-    // the feet and maxTop + height.
-    const blocked = (x: number, z: number) => this.walls.some(b =>
-      b.y + b.h > maxTop + 0.01 && b.y < maxTop + height
-      && Math.abs(x - b.x) < b.w / 2 + RADIUS * 0.5 && Math.abs(z - b.z) < b.d / 2 + RADIUS * 0.5)
-      || (props !== null && props.blocksCircle(x, z, RADIUS * 0.5, maxTop + 0.01, maxTop + height));
+    // A building wall (or prop: tree trunk, big rock) too tall to vault, beside the head and shoulders.
+    // Floors and roofs overhead do not count here: the headroom checks below handle them.
+    const bandTop = Math.max(feet + height, maxTop + 0.1);
+    const blocked = (x: number, z: number) => this.solids.blocks(x, z, RADIUS * 0.5, maxTop + 0.01, bandTop)
+      || (props !== null && props.blocksCircle(x, z, RADIUS * 0.5, maxTop + 0.01, bandTop));
 
     // 1. Find the ledge edge.
     let edgeD = -1, top = 0;
@@ -310,6 +319,7 @@ export class Player {
         landD = lastOnTop;
         break;
       }
+      if (this.solids.blocks(x, z, RADIUS * 0.5, y + STEP, y + height)) return false; // no headroom
       landY = y;
       lastOnTop = d;
     }
@@ -321,10 +331,7 @@ export class Player {
     if (Math.abs(tx) > lim || Math.abs(tz) > lim) return false;
     if (this.surface(tx, tz, landY + height - STEP) > landY + STEP) return false;
     if (props && props.blocksCircle(tx, tz, RADIUS, landY + STEP, landY + height)) return false;
-    for (const b of this.walls) {
-      if (b.y < landY + height && b.y + b.h > landY + STEP
-        && Math.abs(tx - b.x) < b.w / 2 + RADIUS && Math.abs(tz - b.z) < b.d / 2 + RADIUS) return false;
-    }
+    if (this.solids.blocks(tx, tz, RADIUS, landY + STEP, landY + height)) return false;
 
     this.vault = { t: 0, from: this.pos.clone(), to: new THREE.Vector3(tx, landY, tz) };
     this.vel.set(0, 0, 0);
