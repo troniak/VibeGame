@@ -114,7 +114,9 @@ describe('parseClientMessage', () => {
   it('accepts every valid variant', () => {
     expect(parseClientMessage(JSON.stringify({ t: 'hello', v: 1, id: ID_A, name: 'Hawk' }))).toEqual({ t: 'hello', v: 1, id: ID_A, name: 'Hawk' });
     expect(parseClientMessage('{"t":"ping","at":12.5}')).toEqual({ t: 'ping', at: 12.5 });
+    expect(parseClientMessage('{"t":"setCallsign","name":"  Night  Owl  "}')).toEqual({ t: 'setCallsign', name: 'Night Owl' });
     expect(parseClientMessage('{"t":"quickPlay","mode":"duos"}')).toEqual({ t: 'quickPlay', mode: 'duos' });
+    expect(parseClientMessage('{"t":"quickPlay","mode":"solo","hallRoom":"ABC234"}')).toEqual({ t: 'quickPlay', mode: 'solo', hallRoom: 'ABC234' });
     expect(parseClientMessage(JSON.stringify({ t: 'createLobby', config: DEFAULT_LOBBY_CONFIG }))).toEqual({ t: 'createLobby', config: DEFAULT_LOBBY_CONFIG });
     expect(parseClientMessage(JSON.stringify({ t: 'updateLobby', config: DEFAULT_LOBBY_CONFIG }))?.t).toBe('updateLobby');
     expect(parseClientMessage('{"t":"joinLobby","code":"ABC234"}')).toEqual({ t: 'joinLobby', code: 'ABC234' });
@@ -131,7 +133,10 @@ describe('parseClientMessage', () => {
   it('rejects malformed messages', () => {
     const bad = [
       'not json', '[]', 'null', '{"t":"nope"}', '{"at":1}', '{"t":"ping","at":"1"}', '{"t":"ping"}',
+      '{"t":"setCallsign","name":"ab"}', '{"t":"setCallsign","name":"bad<name>"}', '{"t":"setCallsign","name":123}',
       '{"t":"quickPlay","mode":"squads"}', '{"t":"joinLobby","code":""}', `{"t":"joinLobby","code":"${'A'.repeat(17)}"}`,
+      '{"t":"quickPlay","mode":"solo","hallRoom":""}', '{"t":"quickPlay","mode":"solo","hallRoom":"abc234"}',
+      '{"t":"quickPlay","mode":"solo","hallRoom":"ABC2345"}', '{"t":"quickPlay","mode":"solo","hallRoom":123456}',
       JSON.stringify({ t: 'hello', v: '1', id: ID_A, name: 'Hawk' }), JSON.stringify({ t: 'hello', v: 1, id: 'x'.repeat(65), name: 'Hawk' }),
       JSON.stringify({ t: 'createLobby', config: { ...DEFAULT_LOBBY_CONFIG, maxPlayers: 12 } }),
       JSON.stringify({ t: 'createLobby', config: { ...DEFAULT_LOBBY_CONFIG, stormSpeed: 'warp' } }),
@@ -207,6 +212,38 @@ describe('GameServer', () => {
     const b = await hello(ID_B, 'Hawk');
     expect(b.name).not.toBe('Hawk');
     expect(b.name.startsWith('Hawk')).toBe(true);
+  });
+
+  it('renames a queued player for their friends without leaving or resetting the queue', async () => {
+    const a = await hello(ID_A, 'Hawk');
+    const b = await hello(ID_B, 'Moss');
+    a.c.send({ t: 'quickPlay', mode: 'duos', hallRoom: 'ABC234' });
+    const first = (await a.c.next('lobby')).lobby;
+    b.c.send({ t: 'quickPlay', mode: 'duos', hallRoom: 'ABC234' });
+    await a.c.next('lobby', m => m.lobby.members.length === 2);
+    await b.c.next('lobby', m => m.lobby.members.length === 2);
+    a.c.send({ t: 'setCallsign', name: 'Night Owl' });
+    expect((await a.c.next('callsign')).name).toBe('Night Owl');
+    const mine = (await a.c.next('lobby', m => m.lobby.members.some(p => p.name === 'Night Owl'))).lobby;
+    const peer = (await b.c.next('lobby', m => m.lobby.members.some(p => p.name === 'Night Owl'))).lobby;
+    expect(mine.id).toBe(first.id);expect(peer.id).toBe(first.id);
+    expect(mine.members[0].id).toBe(publicPlayerId(ID_A));
+    expect(mine.members[0].team).toBe(first.members[0].team);
+    expect(mine.hallRoom).toBe('ABC234');expect(mine.countdown).toBeLessThanOrEqual(first.countdown!);
+    expect(mine.config.maxPlayers).toBe(25);expect(server.health().players).toBe(2);
+    a.c.send({ t: 'setCallsign', name: 'Moss' });
+    expect((await a.c.next('callsign')).name).toBe('Moss#2');
+  });
+
+  it('does not change names or interrupt an active match', async () => {
+    const { c } = await hello(ID_A, 'Hawk');
+    c.send({ t: 'createLobby', config: { ...DEFAULT_LOBBY_CONFIG, maxPlayers: 10, visibility: 'private' } });
+    await c.next('lobby');c.send({ t: 'startLobby' });
+    await c.next('matchStart');
+    c.send({ t: 'setCallsign', name: 'New Name' });
+    expect((await c.next('error')).code).toBe('in-match');
+    expect(matches[0].disconnected).toEqual([]);
+    expect(matches[0].opts.players.find(p => p.id === publicPlayerId(ID_A))?.name).toBe('Hawk');
   });
 
   it('rejects messages before hello, bad hellos, versions and bad JSON', async () => {
@@ -287,6 +324,44 @@ describe('GameServer', () => {
     // Dropped after the linger time.
     await expect.poll(() => server.health().matches, { timeout: 2000 }).toBe(0);
   });
+
+  it('routes friends from the same hall into one match and isolates another hall over real sockets', async () => {
+    await server.stop();
+    let now = Date.now();
+    server = new GameServer({
+      port: 0, clock: { now: () => now },
+      matchFactory: opts => { const match = new FakeMatch(opts); matches.push(match); return match; },
+      botFactory: fakeBot,
+    });
+    port = await server.start();
+    const a = (await hello(ID_A, 'Hall Alice')).c;
+    const b = (await hello(ID_B, 'Hall Bob')).c;
+    const other = (await hello('guest_otherhall_000001', 'Other hall')).c;
+    a.send({ t: 'quickPlay', mode: 'solo', hallRoom: 'ABC234' });
+    const av = (await a.next('lobby')).lobby;
+    b.send({ t: 'quickPlay', mode: 'solo', hallRoom: 'ABC234' });
+    const bv = (await b.next('lobby')).lobby;
+    other.send({ t: 'quickPlay', mode: 'solo', hallRoom: 'DEF567' });
+    const ov = (await other.next('lobby')).lobby;
+    expect(bv.id).toBe(av.id); expect(ov.id).not.toBe(av.id);
+    expect(bv.hallRoom).toBe('ABC234'); expect(bv.members).toHaveLength(2);
+    expect(matches).toHaveLength(0);
+    now += 29_000;
+    await a.next('lobby', m => m.lobby.countdown === 1);
+    expect(matches).toHaveLength(0);
+    now += 1000;
+    const [sa, sb, so] = await Promise.all([a.next('matchStart'), b.next('matchStart'), other.next('matchStart')]);
+    expect(sa.start.matchId).toBe(sb.start.matchId);
+    expect(sa.start.matchId).not.toBe(so.start.matchId);
+    expect(sa.start.players.filter(p => !p.bot)).toHaveLength(2);
+    expect(sa.start.players.filter(p => p.bot)).toHaveLength(QUICK_PLAY_SIZE - 2);
+    expect(so.start.players.filter(p => !p.bot)).toHaveLength(1);
+    expect(sa.start.config.maxPlayers).toBe(QUICK_PLAY_SIZE);
+    a.send({ t: 'input', inputs: [{ seq: 1, dt: 1 / 30, buttons: 1, yaw: 0, pitch: 0, slot: 0, viewTick: 1 }] });
+    const together = matches.find(m => m.id === sa.start.matchId)!;
+    await expect.poll(() => together.inputs.length).toBe(1);
+    expect(matches.find(m => m.id === so.start.matchId)!.inputs).toHaveLength(0);
+  }, 10_000);
 
   it('disconnects players from their match on leaveMatch and socket close', async () => {
     const a = await hello(ID_A, 'Hawk');

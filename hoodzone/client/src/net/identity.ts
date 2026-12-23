@@ -23,6 +23,7 @@ const CALLSIGN_WORDS = [
  */
 let memoryIdentity: Identity | null = null;
 const memoryByStorage = new WeakMap<Storage, Identity>();
+const unsavedStorage = new WeakSet<Storage>();
 
 function remembered(storage: Storage | undefined): Identity | null {
   return storage ? memoryByStorage.get(storage) ?? null : memoryIdentity;
@@ -86,8 +87,10 @@ function write(storage: Storage | undefined, identity: Identity): void {
   else memoryIdentity = identity;
   try {
     storage?.setItem(IDENTITY_KEY, JSON.stringify(identity));
+    if (storage) unsavedStorage.delete(storage);
   } catch {
     // Quota / privacy mode: the in-memory copy lasts for this page.
+    if (storage) unsavedStorage.add(storage);
   }
 }
 
@@ -99,6 +102,8 @@ export function loadIdentity(storage: Storage | undefined = defaultStorage()): I
   } catch {
     raw = null;
   }
+  const pending = remembered(storage);
+  if (storage && unsavedStorage.has(storage) && pending) return { ...pending };
   const stored = parseStored(raw);
   if (stored) return stored;
   // Storage unavailable or not holding what we wrote: reuse this page's identity.

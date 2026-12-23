@@ -24,7 +24,7 @@ function pose(input,previous,now,seen,get,teleport){
  if(collides(get,p))return previous;return p;
 }
 function snapshot(row,players,self,version=-1){const data=JSON.parse(row.data);return {room:row.code,roomType:row.code===PUBLIC_ROOM?'public':'private',version:row.version,...(version!==row.version?{edits:data.edits}:{}),players,you:players.find(p=>p.id===self),ack:data.acks[self]?.seq||0};}
-async function authenticate(db,req){const token=req.headers.get('Authorization')?.replace(/^Bearer /,'');if(!token||token.length>160)fail('Join a room to play.',401);const p=await db.prepare('SELECT * FROM vibe_players WHERE token_hash = ?').bind(await hash(token)).first();if(!p)fail('Your session expired. Join the room again.',401);return p;}
+async function authenticate(db,req){const token=req.headers.get('Authorization')?.replace(/^Bearer /,'');if(!token||token.length>160)fail('Join a room to play.',401);const p=await db.prepare('SELECT p.*, r.version AS room_version, r.data AS room_data FROM vibe_players p LEFT JOIN vibe_rooms r ON r.code = p.room WHERE p.token_hash = ?').bind(await hash(token)).first();if(!p)fail('Your session expired. Join the room again.',401);return p;}
 export async function api(request,env,now=Date.now()){
  const url=new URL(request.url);
  if(url.pathname==='/api/health')return json({ok:!!env.DB,multiplayer:true,api:1});
@@ -53,14 +53,22 @@ export async function api(request,env,now=Date.now()){
  const self=await authenticate(db,request);
  if(url.pathname==='/api/leave'){await db.prepare('UPDATE vibe_players SET seen = ? WHERE id = ?').bind(now-PRESENT_MS-1,self.id).run();return json({left:true});}
  if(url.pathname!=='/api/sync')return json({error:'Unknown endpoint.'},404);
- let row=await roomRow(db,self.room);if(!row)fail('This room no longer exists.',404);
+ let row={code:self.room,version:self.room_version,data:self.room_data};if(row.data==null)fail('This room no longer exists.',404);
  let data=JSON.parse(row.data),previous=JSON.parse(self.state);
  const state=pose(body.pose,previous,now,self.seen,getter(data.edits),body.teleport);
- await db.prepare('UPDATE vibe_players SET state = ?, seen = ? WHERE id = ?').bind(JSON.stringify(state),now,self.id).run();
- let players=await activePlayers(db,self.room,now),messages=[];
  const actions=Array.isArray(body.actions)?body.actions.slice(0,8):[];
+ // D1 executes a batch in one transaction and one network trip. Movement-only
+ // syncs return committed presence and the latest persistent world together.
+ const statements=[
+  db.prepare('UPDATE vibe_players SET state = ?, seen = ? WHERE id = ?').bind(JSON.stringify(state),now,self.id),
+  db.prepare('SELECT id,name,state FROM vibe_players WHERE room = ? AND seen > ?').bind(self.room,now-PRESENT_MS),
+ ];
+ if(!actions.length)statements.push(db.prepare('SELECT code,version,data FROM vibe_rooms WHERE code = ?').bind(self.room));
+ const results=await db.batch(statements);
+ let players=results[1].results.map(p=>({id:p.id,name:p.name,...JSON.parse(p.state)})),messages=[];
+ const committedRoom=results[2]?.results[0];
  if(actions.length)for(let attempt=0;attempt<10;attempt++){
-  row=await roomRow(db,self.room);data=JSON.parse(row.data);messages=[];let changed=false;
+  if(attempt)row=await roomRow(db,self.room);data=JSON.parse(row.data);messages=[];let changed=false;
   let ack=data.acks[self.id]?.seq||0;
   for(const a of actions){
    if(!a||!Number.isSafeInteger(a.id)||a.id<=ack)continue;
@@ -92,7 +100,7 @@ export async function api(request,env,now=Date.now()){
   if(attempt===9)fail('The room is busy. Your action will retry.',409);
  }
  // Read latest committed world; room data survives cold Workers and everyone leaving.
- row=await roomRow(db,self.room);
+ row=actions.length?await roomRow(db,self.room):committedRoom;
  const corrected=!!body.pose&&['x','y','z'].some(k=>!Number.isFinite(body.pose[k])||Math.abs(state[k]-body.pose[k])>.05);
  return json({...snapshot(row,players,self.id,body.version),messages,corrected});
 }
@@ -110,7 +118,11 @@ export async function liveCatalog(env={}){
  catalogAt=Date.now();return cachedCatalog||FALLBACK_CATALOG;
 }
 export default {async fetch(request,env){try{
- const url=new URL(request.url);if(url.pathname.startsWith('/api/'))return await api(request,env);
+ const url=new URL(request.url);if(url.pathname.startsWith('/api/profile/'))return await VIBE_PROFILES.api(request,env);if(url.pathname.startsWith('/api/'))return await api(request,env);
+ if(url.pathname==='/skywars'||url.pathname.startsWith('/skywars/')){
+  const inner=new URL(request.url);inner.pathname=url.pathname.slice(8)||'/';
+  return await SKYWARS_SERVER.fetch(new Request(inner,request),env);
+ }
  const asset=ASSETS[url.pathname==='/'?'/index.html':url.pathname];if(!asset)return new Response('Not found',{status:404});
  return new Response(asset.body,{headers:{'Content-Type':asset.type,'Cache-Control':'no-cache','X-Content-Type-Options':'nosniff','Referrer-Policy':'same-origin'}});
 }catch(e){console.error('VibeGame:',e.message);return json({error:e.status?e.message:'The server had a problem. Reconnecting will retry your actions.'},e.status||500);}}};

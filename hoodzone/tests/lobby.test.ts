@@ -127,6 +127,60 @@ describe('quick play', () => {
   });
 });
 
+describe('game hall queues', () => {
+  it('puts friends from one hall in the same queue without a HoodZone invite code', () => {
+    const a = lm.quickPlay(guest(1), 'solo', 'ABC234');
+    clock.advance(10);
+    const b = lm.quickPlay(guest(2), 'solo', 'ABC234');
+    expect(b.id).toBe(a.id);
+    expect(b.hallRoom).toBe('ABC234');
+    expect(b.countdown).toBe(20);
+    expect(b.config).toMatchObject({ maxPlayers: QUICK_PLAY_SIZE, bots: true, visibility: 'private' });
+    expect(lm.quickPlay(guest(1), 'solo', 'ABC234').members).toHaveLength(2);
+    clock.advance(20); lm.tick();
+    expect(ev.launches).toHaveLength(1);
+    expect(ev.launches[0].humans.map(h => h.id)).toEqual([guest(1).id, guest(2).id]);
+    expect(ev.launches[0].bots).toHaveLength(QUICK_PLAY_SIZE - 2);
+  });
+
+  it('isolates different hall rooms, modes, ordinary Quick Play and private custom lobbies', () => {
+    const views = [lm.quickPlay(guest(1), 'solo', 'ABC234'), lm.quickPlay(guest(2), 'solo', 'DEF567'),
+      lm.quickPlay(guest(3), 'solo', 'PUBLIC'), lm.quickPlay(guest(4), 'solo'),
+      lm.quickPlay(guest(5), 'duos', 'ABC234'), lm.createLobby(guest(6), custom({ visibility: 'private' }))];
+    expect(new Set(views.map(v => v.id)).size).toBe(6);
+    expect(views[2].config.visibility).toBe('public');
+    expect(lm.listPublic()).toHaveLength(0);
+    clock.advance(30); lm.tick();
+    expect(ev.launches).toHaveLength(5);
+    expect(lm.lobbyOf(guest(6).id)?.id).toBe(views[5].id);
+  });
+
+  it('preserves the cap and launches overflow as another independent hall match', () => {
+    for (let i = 0; i < QUICK_PLAY_SIZE + 2; i++) lm.quickPlay(guest(i), 'solo', 'ABC234');
+    expect(ev.launches).toHaveLength(1);
+    expect(ev.launches[0].humans).toHaveLength(QUICK_PLAY_SIZE);
+    expect(ev.launches[0].bots).toHaveLength(0);
+    const next = lm.lobbyOf(guest(QUICK_PLAY_SIZE).id)!;
+    expect(next.members).toHaveLength(2);
+    expect(next.hallRoom).toBe('ABC234');
+    clock.advance(30); lm.tick();
+    expect(ev.launches[1].lobbyId).not.toBe(ev.launches[0].lobbyId);
+    expect(ev.launches[1].humans).toHaveLength(2);
+    expect(ev.launches[1].bots).toHaveLength(QUICK_PLAY_SIZE - 2);
+  });
+
+  it('cleans an abandoned hall queue and rejects malformed room keys', () => {
+    const original = lm.quickPlay(guest(1), 'solo', 'ABC234');
+    lm.leave(guest(1).id);
+    clock.advance(20);
+    const next = lm.quickPlay(guest(2), 'solo', 'ABC234');
+    expect(next.id).not.toBe(original.id);
+    expect(next.countdown).toBe(30);
+    for (const room of ['', 'abc234', 'ABC2345', 'https://example.com']) expectError(() => lm.quickPlay(guest(3), 'solo', room), 'bad-message');
+    expect(lm.lobbyOf(guest(3).id)).toBeNull();
+  });
+});
+
 describe('duos teams', () => {
   it('pairs humans in join order and completes the half team with a bot first', () => {
     for (let i = 0; i < 3; i++) lm.quickPlay(guest(i), 'duos');

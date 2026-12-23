@@ -1,6 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Input } from '../client/src/game/input';
-import { antialiasNote } from '../client/src/ui/settings';
+import { antialiasNote, DEFAULT_SETTINGS, loadSettings, saveSettings } from '../client/src/ui/settings';
 
 /** Minimal DOM stand-ins: Input only needs event targets and document.pointerLockElement. */
 type FakeDoc = EventTarget & { pointerLockElement: unknown; exitPointerLock(): void };
@@ -91,5 +91,22 @@ describe('antialiasNote', () => {
     expect(antialiasNote('low', false)).toBeNull();
     expect(antialiasNote('high', false)).toBe('Antialiasing applies after reload');
     expect(antialiasNote('low', undefined)).toBeNull();
+  });
+});
+
+describe('saved settings', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('persists every control and reloads the selected values', () => {
+    const entries = new Map<string, string>();
+    vi.stubGlobal('localStorage', { getItem: (key: string) => entries.get(key) ?? null, setItem: (key: string, value: string) => entries.set(key, value) });
+    const changed = { ...DEFAULT_SETTINGS, sensitivity: 1.7, adsSensitivity: .6, fov: 93, volume: .23, invertY: true, showFps: true, quality: 'low' as const };
+    expect(saveSettings(changed)).toBe(true);
+    expect(loadSettings()).toEqual(changed);
+  });
+
+  it('reports blocked storage rather than claiming changes survived a reload', () => {
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => { throw new Error('Storage blocked'); } });
+    expect(saveSettings({ ...DEFAULT_SETTINGS, volume: .2 })).toBe(false);
   });
 });

@@ -3,7 +3,7 @@
  * variant exactly (types, finite numbers, bounded sizes) is rejected with null. Valid messages are returned
  * as fresh objects holding only the known fields, so handlers never see extra keys.
  */
-import { BTN, LOBBY_SIZES, type ClientMessage, type LobbyConfig, type Mode, type PlayerInput } from '../../../shared/src/protocol';
+import { BTN, CALLSIGN_RE, HALL_ROOM_RE, LOBBY_SIZES, type ClientMessage, type LobbyConfig, type Mode, type PlayerInput } from '../../../shared/src/protocol';
 import type { StormSpeed } from '../../../shared/src/rules';
 
 /** Largest accepted raw message (bytes of the UTF-16 string length; JSON from clients is ASCII in practice). */
@@ -85,8 +85,19 @@ export function parseClientMessage(raw: string): ClientMessage | null {
     }
     case 'ping':
       return isFiniteNum(data.at) ? { t: 'ping', at: data.at } : null;
-    case 'quickPlay':
-      return oneOf(data.mode, MODES) ? { t: 'quickPlay', mode: data.mode } : null;
+    case 'setCallsign': {
+      if (!isStr(data.name, MAX_NAME_LEN)) return null;
+      const name = data.name.trim().replace(/\s+/g, ' ');
+      return CALLSIGN_RE.test(name) ? { t: 'setCallsign', name } : null;
+    }
+    case 'setProfile':
+      return typeof data.token==='string'&&/^[a-f0-9]{64}$/.test(data.token)?{t:'setProfile',token:data.token}:null;
+    case 'quickPlay': {
+      if (!oneOf(data.mode, MODES)) return null;
+      if (data.hallRoom === undefined) return { t: 'quickPlay', mode: data.mode };
+      if (!isStr(data.hallRoom, 6) || !HALL_ROOM_RE.test(data.hallRoom)) return null;
+      return { t: 'quickPlay', mode: data.mode, hallRoom: data.hallRoom };
+    }
     case 'createLobby':
     case 'updateLobby': {
       const config = parseLobbyConfig(data.config);

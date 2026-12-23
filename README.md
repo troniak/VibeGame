@@ -15,7 +15,12 @@ Use **Explore game hall** on the menu, or select **0**, press **E**, then choose
 There are 24 walk-through portals: 12 in the outer ring facing inward and 12 in a smaller central ring facing outward. Step through the front of a ready portal to launch the game; E still shows its details:
 
 - **Slot 1: Bedwars Recreation** opens the existing shared online Bedwars game. The portal automatically queues you for an online match. Public players share the public queue; each private room has its own queue. A group of 16 starts immediately. Smaller groups launch after 30 seconds, filling the other spots with bots. When the match finishes, a short victory screen is followed by an automatic return to the same public/private hall.
-- **Slots 2–24** are marked **Coming soon**, ready for future games.
+- **Slot 2: HoodZone** opens its automatically updated Render server. Friends from one hall join its shared queue; its existing gameplay and player caps are preserved.
+- **Slot 3: SkyWars** opens solo free-for-all for 16 players on separate floating islands, with shared loot chests, one life, and the actual Bedwars bots and controls. It uses the same full-16 / partial-after-30-seconds / bot-fill / overflow organization and returns to the original hall. See `skywars/README.md`.
+- **Slots 4–24** are marked **Coming soon**, ready for future games.
+
+Ready portals have bright colored energy, animated ribbons and sparks: purple for
+Bedwars, cyan for HoodZone and gold for SkyWars. Ready games use ordinary textured wool frames contrasting with their portal: green for Bedwars, red for HoodZone and blue for SkyWars. Future slots retain inactive stone frames.
 
 The Bedwars doorway points to **https://bedwars-recreation-sky-lobby.hzhou8.chatgpt.site**, rather than embedding an old copy. Every time Bedwars is republished to that address, the doorway opens that updated version. Players already inside Bedwars should finish their match and reload to receive a new published client.
 
@@ -108,9 +113,42 @@ Future games receive a `return` URL parameter when entered through a portal. The
 
 ## Rendering performance
 
+Movement-only online syncs use two database network trips: a joined session/world read, then
+one transactional batch that saves presence and returns current players plus the committed world.
+Building actions keep their version guards, numbered acknowledgements and durable room edits.
+`node tests/server.mjs` checks this path alongside shared builds, privacy and concurrent capacity.
+
 Block meshes are stored in 12-by-12 chunks. An edit rebuilds only its chunk and any neighboring
 chunk that shares an affected face. Shared snapshots update changed cells while retaining pending
 local actions; unchanged cells never dirty a mesh. Chunks outside the camera frustum are skipped.
 Label elements are reused, and the HUD updates at 20 Hz independently of the 120 Hz physics steps.
 `node tests/performance.cjs` checks exposed faces, chunk seams, mining, authoritative rollback,
 pending edits, unchanged snapshots and camera culling, and prints local rebuild timings.
+
+## Shared player profiles
+
+The **Profile** button opens one saved profile covering Bedwars, HoodZone and
+SkyWars. Choose a username and see total games, wins, losses, online hours,
+current/best winning streaks, win rate, eliminations, per-game records and recent
+matches. Stats begin with this update; historical matches were not recorded.
+Practice and aborted matches are excluded. Early departure counts as a loss.
+
+Walking through a portal carries the same profile using a short-lived, one-use
+link. Use the private profile key on the profile page to restore it on another
+device. Keep that key private. A direct game link can connect through its Profile
+button. Profiles use the existing hall D1 database and an appended migration;
+existing rooms and saved builds are preserved. Online-time heartbeats deduplicate
+simultaneous tabs and omit disconnected gaps.
+
+Only authoritative game servers record results. Bedwars and HoodZone send signed,
+replay-safe match receipts to the central service; SkyWars records its committed
+match outcomes directly. Service reporting keys are private environment variables
+(`PROFILE_REPORT_BEDWARS` and `PROFILE_REPORT_HOODZONE`), never source files.
+The client retains pending receipts for retries across reloads. No reporting call
+is added to ordinary active movement updates.
+
+`tests/profiles.mjs` checks persistence, transfer links, time accounting, ordered
+streaks and trusted result validation. `tests/profiles-browser.cjs` checks the real
+profile page, editing, mobile layout and restore. `tests/bedwars-profiles.mjs` can
+verify a separately built Bedwars checkout using `BEDWARS_SOURCE`. HoodZone's
+online test suite includes its authoritative profile bridge checks.

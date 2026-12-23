@@ -10,6 +10,7 @@ import { GameServer } from './net/GameServer';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { staticGame, verifyGameBuild } from './web';
+import {ProfileBridge} from './net/ProfileBridge';
 
 const raw = process.env.PORT;
 const port = raw !== undefined && raw !== '' ? Number(raw) : DEFAULT_PORT;
@@ -43,6 +44,7 @@ if (process.env.SERVE_CLIENT === '1') {
 }
 const web = process.env.SERVE_CLIENT === '1' ? http.createServer(staticGame(clientRoot)) : undefined;
 const server = new GameServer({
+  profileBridge:new ProfileBridge({secret:process.env.PROFILE_REPORT_HOODZONE}),
   revision: process.env.RENDER_GIT_COMMIT,
   server: web,
   port,

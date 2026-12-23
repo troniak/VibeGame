@@ -21,8 +21,10 @@ import { validateHello, uniqueName, publicPlayerId } from '../lobby/identity';
 import { LobbyManager } from '../lobby/LobbyManager';
 import { CLOSE_POLICY, Connection, RATE_LIMIT_PER_SECOND } from './Connection';
 import { MAX_MESSAGE_BYTES, parseClientMessage } from './validate';
+import {ProfileBridge} from './ProfileBridge';
 
 export interface GameServerOptions {
+  profileBridge?: ProfileBridge;
   /** Public Git revision of the running deployment, for update verification. */
   revision?: string;
   /** Port to listen on (0 = ephemeral). Ignored when `server` is already listening. Default DEFAULT_PORT. */
@@ -56,6 +58,7 @@ export interface GameServerOptions {
 }
 
 interface LiveMatch {
+  profiles: Map<string,{profileId:string;forfeitedAt?:number}>;
   match: MatchApi;
   humans: Set<string>;
   /** Wall-clock ms when results were sent; dropped matchLingerMs later. */
@@ -106,6 +109,7 @@ function messageOf(e: unknown): string {
 }
 
 export class GameServer {
+  private readonly profileBridge:ProfileBridge;
   private readonly clock: Clock;
   private matchFactory: ((opts: MatchOptions) => MatchApi) | null;
   private botFactory: MatchOptions['createBot'] | null;
@@ -146,6 +150,7 @@ export class GameServer {
   private readonly matchClock: Clock = { now: () => this.tickTime ?? this.clock.now() };
 
   constructor(private readonly opts: GameServerOptions = {}) {
+    this.profileBridge=opts.profileBridge??new ProfileBridge();
     this.clock = opts.clock ?? { now: () => Date.now() };
     this.matchFactory = opts.matchFactory ?? null;
     this.botFactory = opts.botFactory ?? null;
@@ -354,9 +359,33 @@ export class GameServer {
       case 'hello':
         conn.error('bad-hello', 'Already said hello.');
         return;
+      case 'setCallsign': {
+        if (this.inMatch(conn)) return;
+        const taken = new Set([...this.players.values()].filter(other => other !== conn).map(other => other.name));
+        conn.name = uniqueName(msg.name, taken);
+        this.lobbies.rename(id, conn.name);
+        conn.send({ t: 'callsign', name: conn.name });
+        return;
+      }
+      case 'setProfile': {
+        void this.profileBridge.identify(msg.token).then(profile=>{
+          if(!conn.id||this.players.get(conn.id)!==conn||conn.replaced)return;
+          const live=conn.matchId?this.matches.get(conn.matchId):null;
+          if(profile&&(!live||!conn.profileId||conn.profileId===profile.id)){
+            conn.profileId=profile.id;
+            if(live&&!live.endedAt)live.profiles.set(conn.id,{profileId:profile.id});
+            conn.send({t:'profileStatus',linked:true});
+          }else conn.send({t:'profileStatus',linked:false});
+        });
+        return;
+      }
       case 'quickPlay':
         if (this.inMatch(conn)) return;
-        this.lobbies.quickPlay(guest, msg.mode);
+        if (msg.hallRoom !== undefined && msg.hallRoom !== 'PUBLIC' && !this.takeJoinToken(conn.ip)) {
+          conn.error('rate-limit', 'Too many private hall join attempts; wait a moment and try again.');
+          return;
+        }
+        this.lobbies.quickPlay(guest, msg.mode, msg.hallRoom);
         return;
       case 'createLobby':
         if (this.inMatch(conn)) return;
@@ -466,6 +495,7 @@ export class GameServer {
     if (!matchId || conn.id === null) return;
     const live = this.matches.get(matchId);
     if (!live) return;
+    const profile=live.profiles.get(conn.id);if(profile&&!live.match.finished&&live.endedAt===null)profile.forfeitedAt??=Date.now();
     live.humans.delete(conn.id);
     if (!live.crashed && !live.match.finished) {
       try {
@@ -498,7 +528,7 @@ export class GameServer {
       createBot: this.botFactory,
     });
     const teams = new Set(players.map((p) => p.team)).size;
-    const live: LiveMatch = { match, humans: new Set(), endedAt: null, crashed: false, teams: Math.max(1, teams) };
+    const live: LiveMatch = { match, humans: new Set(), endedAt: null, crashed: false, teams: Math.max(1, teams),profiles:new Map() };
     this.matches.set(match.id, live);
     for (const h of plan.humans) {
       const conn = this.players.get(h.id);
@@ -511,6 +541,7 @@ export class GameServer {
       conn.matchId = match.id;
       conn.resetInputBudget();
       live.humans.add(h.id);
+      if(conn.profileId)live.profiles.set(h.id,{profileId:conn.profileId});
       conn.send({ t: 'matchStart', start: match.startFor(h.id) });
     }
   }
@@ -594,10 +625,14 @@ export class GameServer {
       if (conn && conn.matchId === live.match.id) conn.send({ t: 'snapshot', snap });
     }
     if (out.results) {
+      const receipts=[];
       for (const { playerId, result } of out.results) {
+        const profile=live.profiles.get(playerId);
+        if(profile&&!result.aborted){const receipt=this.profileBridge.receipt(profile.profileId,live.match.id,profile.forfeitedAt?'loss':result.placement===1?'win':'loss',result.kills,profile.forfeitedAt??wallNow);if(receipt)receipts.push(receipt);}
         const conn = this.players.get(playerId);
         if (conn && conn.matchId === live.match.id) conn.send({ t: 'matchEnd', result });
       }
+      if(receipts.length){for(const pid of live.profiles.keys())this.players.get(pid)?.send({t:'profileReceipts',receipts});void this.profileBridge.publish(receipts);}
       live.endedAt = wallNow;
     } else if (live.match.finished) {
       live.endedAt = wallNow;

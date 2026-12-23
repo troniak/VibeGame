@@ -193,6 +193,7 @@ kbd {
 /* ---------- Settings / pause menu ---------- */
 .hz-menu-backdrop {
   position: absolute;
+  z-index: 2;
   inset: 0;
   display: grid;
   place-items: center;
@@ -1014,3 +1015,9 @@ kbd {
 .hz-ceremony.is-dance b { color: var(--hz-accent); }
 .hz-ceremony span { font-size: clamp(17px, 1.9vw, 27px); font-weight: 700; letter-spacing: 0.05em; }
 .hz-ceremony small { position: absolute; bottom: 3.4vh; z-index: 1; font-size: 15px; opacity: 0.75; text-transform: none; }
+
+/* Persistent profile controls remain usable during queue countdown refreshes. */
+.hz-profile .hz-card-row { flex-wrap: wrap; }
+.hz-profile .hz-input { flex: 1 1 180px; min-width: 0; }
+.hz-profile-hint, .hz-settings-status { color: var(--hz-dim); font-size: 14px; line-height: 1.4; }
+.hz-settings-status { margin: 4px 0 0; }

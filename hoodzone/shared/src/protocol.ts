@@ -49,6 +49,8 @@ export const INVITE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 export const QUICK_PLAY_SIZE: LobbySize = 25;
 /** Quick Play launches this many seconds after the first human joins, filling empty seats with bots. */
 export const QUICK_PLAY_COUNTDOWN = 30;
+/** Shared public hall or an existing six-character private hall invite code. */
+export const HALL_ROOM_RE = /^(?:PUBLIC|[A-Z2-9]{6})$/;
 
 export interface LobbyConfig {
   mode: Mode;
@@ -76,6 +78,8 @@ export interface LobbyView {
   members: LobbyMember[];
   /** Seconds until auto-launch (quick play), else null. */
   countdown: number | null;
+  /** Portal visitors from this hall share a queue; absent for ordinary Quick Play/custom lobbies. */
+  hallRoom?: string;
 }
 
 export interface LobbySummary { id: string; code: string; config: LobbyConfig; players: number; hostName: string }
@@ -479,8 +483,10 @@ export interface MatchResult {
 // ---------- Messages ----------
 export type ClientMessage =
   | { t: 'hello'; v: number; id: string; name: string }
+  | { t: 'setCallsign'; name: string }
+  | { t: 'setProfile'; token: string }
   | { t: 'ping'; at: number }
-  | { t: 'quickPlay'; mode: Mode }
+  | { t: 'quickPlay'; mode: Mode; hallRoom?: string }
   | { t: 'createLobby'; config: LobbyConfig }
   | { t: 'joinLobby'; code: string }
   | { t: 'listLobbies' }
@@ -494,6 +500,9 @@ export type ErrorCode = 'bad-message' | 'bad-hello' | 'version' | 'not-found' | 
 
 export type ServerMessage =
   | { t: 'welcome'; id: string; name: string; time: number }
+  | { t: 'callsign'; name: string }
+  | { t: 'profileStatus'; linked: boolean }
+  | { t: 'profileReceipts'; receipts: ProfileReceipt[] }
   | { t: 'pong'; at: number; time: number }
   | { t: 'error'; code: ErrorCode; message: string }
   | { t: 'lobby'; lobby: LobbyView }
@@ -504,3 +513,4 @@ export type ServerMessage =
   | { t: 'matchEnd'; result: MatchResult };
 
 export type { LootItem };
+export interface ProfileReceipt {game:'hoodzone'|'bedwars'|'skywars';payload:string;signature:string}
