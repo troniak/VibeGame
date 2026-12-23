@@ -1,0 +1,21 @@
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync,readdirSync} from 'node:fs';
+import {VIBE_PROFILES as profiles} from '../profiles/server.js';
+import {GAME_PROFILES as bridge} from '../profiles/game-server.js';
+import {d1Adapter} from '../server/sqlite-adapter.mjs';
+const sqlite=new DatabaseSync(':memory:');for(const f of readdirSync(new URL('../drizzle/',import.meta.url)).filter(f=>f.endsWith('.sql')).sort())sqlite.exec(readFileSync(new URL('../drizzle/'+f,import.meta.url),'utf8').replaceAll('--> statement-breakpoint',''));
+const db=d1Adapter(sqlite),env={DB:db,LOCAL_ONLY:true,PROFILE_REPORT_BEDWARS:'test-bedwars-only',PROFILE_REPORT_HOODZONE:'test-hoodzone-only'};let now=1000000;
+async function call(path,b={},token='',origin){const r=await profiles.api(new Request('https://vibegame-skygarden-lobby.hzhou8.chatgpt.site/api/profile/'+path,{method:'POST',headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{}),...(origin?{Origin:origin}:{})},body:JSON.stringify(b)}),env,now);return {status:r.status,...await r.json()};}
+const a=await call('create',{username:'Maggie'}),b=await call('create',{username:'Friend'});assert.equal(a.status,200);assert.equal(a.profile.played,0);assert.equal((await call('get',{},'bad')).status,401);
+const ticket=await call('ticket',{game:'hoodzone'},a.token);assert.equal((await call('redeem',{ticket:ticket.ticket,game:'bedwars'})).status,401);const linked=await call('redeem',{ticket:ticket.ticket,game:'hoodzone'});assert.equal(linked.profile.id,a.profile.id);assert.equal((await call('redeem',{ticket:ticket.ticket,game:'hoodzone'})).status,401);assert.equal((await call('get',{},linked.token)).profile.username,'Maggie');
+const expired=await call('ticket',{game:'bedwars'},a.token);now+=120001;assert.equal((await call('redeem',{ticket:expired.ticket,game:'bedwars'})).status,401);
+const start=now;await call('heartbeat',{},a.token);now+=20000;await Promise.all([call('heartbeat',{},a.token),call('heartbeat',{},linked.token)]);assert.equal((await call('get',{},a.token)).profile.onlineMs,20000,'simultaneous game tabs do not double online hours');now+=100000;await call('heartbeat',{},a.token);assert.equal((await call('get',{},a.token)).profile.onlineMs,20000,'closed/disconnected intervals are not credited');
+const add=async(game,matchId,outcome,ended,kills=1)=>profiles.record(db,{profileId:a.profile.id,game,matchId,outcome,ended,kills});
+await add('skywars','s1','win',start+1000);await add('bedwars','b1','win',start+3000);await add('hoodzone','h1','loss',start+2000);await add('skywars','s2','win',start+4000);await add('skywars','s2','loss',start+4001);
+let stats=(await call('get',{},a.token)).profile;assert.equal(stats.played,4);assert.equal(stats.wins,3);assert.equal(stats.losses,1);assert.equal(stats.streak,2);assert.equal(stats.bestStreak,2);assert.equal(stats.games.skywars.streak,2);assert.equal(stats.winRate,75);assert.equal((await call('get',{},b.token)).profile.played,0);
+const result={profileId:a.profile.id,matchId:'real-authority',outcome:'win',ended:start+5000,kills:3},receipt=await bridge.receipt('bedwars',env.PROFILE_REPORT_BEDWARS,result);
+assert.equal((await call('claim',{receipt})).status,200);assert.equal((await call('claim',{receipt})).saved,false);assert.equal((await call('claim',{receipt:{...receipt,payload:receipt.payload.replace('win','loss')}})).status,403);assert.equal((await call('claim',{receipt:{...receipt,game:'hoodzone'}})).status,403);
+stats=(await call('get',{},linked.token)).profile;assert.equal(stats.played,5);assert.equal(stats.streak,3);assert.equal(stats.kills,7);
+await call('rename',{username:'Maggie Nova'},a.token);assert.equal((await call('get',{},linked.token)).profile.username,'Maggie Nova');assert.equal((await call('rename',{username:'<script>'},a.token)).status,400);assert.equal((await call('get',{},a.token,'https://unrelated.example')).status,403);
+sqlite.close();console.log('PASS profiles: saved identity, cross-game one-use links, restore keys, shared/per-game totals, ordered current/best streaks, exact-once authoritative receipts, tamper rejection, safe names, isolated users and deduplicated online time.');

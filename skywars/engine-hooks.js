@@ -35,12 +35,13 @@ handleBotMessage=function(b,p){let previous=b.brain.order,result=originalHandleB
 applyPearlTeleport=function(actor,landing,lifeTag){if(!actor||actor.eliminated||actor.hp<=0||actor.respawn>0)return false;return actor.humanId?humanContext(actor,()=>originalPearlTeleport(actor,landing,lifeTag)):originalPearlTeleport(actor,landing,lifeTag);};
 withOpinionPlayer=function(d,fn){let h=activeHuman?.humanId===d.requesterId?activeHuman:bots.find(b=>b.humanId===d.requesterId);return h&&h.team===d.team&&h.hp>0&&!h.eliminated&&h.respawn<=0?humanContext(h,fn):null;};
 function createOnlineMatch(roster,mode){
+ roster=roster.map((p,i)=>({...p,team:i}));
  configureDifficulty(mode);reset();trackingWorld=true;winner=null;engineTick=0;worldRevision=0;worldEdits.clear();
  // All four teams get equal starting bed cover, including Red.
  let bed=teams[0].bed;for(let dx=-1;dx<=1;dx++)for(let dz=-1;dz<=1;dz++)if(!block(bed.x+dx,1,bed.z+dz))setBlock(bed.x+dx,1,bed.z+dz,8,{team:0});setBlock(bed.x,2,bed.z,8,{team:0});
  // The solo engine reserves Red's first spot for its local player.
  let template=bots.find(b=>b.team===1&&b.member===0),extra=cloneGraph(template);Object.assign(extra,{team:0,member:0,brain:newBrain(0),...botSpawn(0,0),y:1,path:[],goal:null,task:null,openingGoal:basePoint(0,-2,0),wait:mode==='easy'?180:0});bots.push(extra);
- for(let row of roster){let b=bots.find(b=>b.team===row.team&&!b.humanId);if(!b)continue;let spawn=basePoint(row.team,(b.member-1.5)*1.5,4);
+ for(let row of roster){let b=bots.find(b=>b.team===row.team&&!b.humanId);if(!b)continue;let spawn=basePoint(row.team,0,0);
   Object.assign(b,{humanId:row.id,name:row.name,...spawn,y:1.01,vx:0,vy:0,vz:0,hp:20,lastHurt:-Infinity,invulnerable:2,absorb:0,appleTime:0,bag:Array(36).fill(null),vault:Array(27).fill(null),wallet:{iron:24,gold:4,diamond:0,emerald:0},kills:0,bedsBroken:0,eliminated:false,respawn:0,input:{keys:{},buttons:{},yaw:row.team===1?Math.PI:row.team===2?Math.PI/2:row.team===3?-Math.PI/2:0,pitch:0,selected:0,bridgeAssist:true,ui:'playing'},inputAt:0,ack:0,gearArmor:0,physics:{onGround:false,attackCD:0,placeCD:0,jumpBuffer:0,coyote:0,bowCharge:0,mine:0,mineKey:'',fallDamageStart:1,bridgeFloor:0},talk:{lastUserChat:-Infinity,lastChatOrder:null,conversationBot:null,conversationAt:-Infinity,chatCoordination:null,chatCoordinationSerial:0,recentChatAction:null,lastChatReleaseAt:-Infinity}});b.bag[0]={id:'woodSword',n:1};b.bag[1]={id:'wool',n:64};
  }
  refreshTeamPersonalities();chatMessages=[];chatQueue=[];chatSequence=0;engineDummy();feed('Online match started. '+(mode==='easy'?'Easy mode: bots prepare before leaving base.':'Normal mode: every bot can leave base immediately.'));return this;

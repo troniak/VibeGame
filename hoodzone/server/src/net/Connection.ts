@@ -26,6 +26,7 @@ export class Connection {
   /** Set by hello. */
   id: string | null = null;
   name = '';
+  profileId: string | null = null;
   /** The match this player is currently in, if any. */
   matchId: string | null = null;
   /** ws-level pings sent without a pong back. */

@@ -14,7 +14,7 @@ const SLOTS=Object.keys(ITEMS);
 const HOSTED=Boolean(window.VIBE_HOSTED);
 const online={session:null,connected:false,peers:new Map(),pending:[],nextAction:1,version:-1,busy:false,sharedEdits:{},teleport:null,lastError:0};
 let lastPortalPosition=null,portalCooldown=2;
-let catalog={"schema":1,"slots":[{"number":1,"id":"bedwars","name":"Bedwars Recreation","status":"ready","url":"https://bedwars-recreation-sky-lobby.hzhou8.chatgpt.site","description":"Step through to queue for 4v4v4v4 Bedwars. Every 16 players start a match immediately; after 30 seconds, bots fill empty spots. Private rooms stay together in their own queue. Match end returns you to the game hall."},{"number":2,"id":"hoodzone","name":"HoodZone","status":"ready","url":"https://vibegame-hoodzone.onrender.com","description":"Online battle royale on Kestrel Isle. Create a private HoodZone lobby and share its six-character code with your friend, or join Quick Play. Choose Duos to team up; bots fill the remaining spots."},{"number":3,"id":"skywars","name":"SkyWars","status":"ready","url":"https://vibegame-skygarden-lobby.hzhou8.chatgpt.site/skywars/","description":"Loot floating islands, bridge to center, and fight with your squad. One life, no beds. Bedwars bots fill 16-player matches after 30 seconds; full groups launch immediately, with separate overflow and private-room queues. Return to your hall after the match."}]};
+let catalog={"schema":1,"slots":[{"number":1,"id":"bedwars","name":"Bedwars Recreation","status":"ready","url":"https://bedwars-recreation-sky-lobby.hzhou8.chatgpt.site","description":"Step through to queue for 4v4v4v4 Bedwars. Every 16 players start a match immediately; after 30 seconds, bots fill empty spots. Private rooms stay together in their own queue. Match end returns you to the game hall."},{"number":2,"id":"hoodzone","name":"HoodZone","status":"ready","url":"https://vibegame-hoodzone.onrender.com","description":"Online battle royale on Kestrel Isle. Create a private HoodZone lobby and share its six-character code with your friend, or join Quick Play. Choose Duos to team up; bots fill the remaining spots."},{"number":3,"id":"skywars","name":"SkyWars","status":"ready","url":"https://vibegame-skygarden-lobby.hzhou8.chatgpt.site/skywars/","description":"Solo free-for-all SkyWars: 16 players, separate islands, loot chests and one life. Last player alive wins. Full groups start immediately; bots fill after 30 seconds. Overflow gets separate matches. Return to the hall at any time."}]};
 let seed=2379; function rng(){seed=(Math.imul(seed,1664525)+1013904223)|0;return(seed>>>0)/4294967296;}
 function textureAtlas(){let c=document.createElement('canvas');c.width=128;c.height=64;let p=c.getContext('2d');const base=['#8e9094','#84603d','#79ad45','#8b6842','#745436','#c09b60','#dacf93','#302440','#c84451','#427bd1','#59a449','#dac24d','#c73545','#356dd2','#4b9e41','#d4b33e','#e4b541','#d4dce2','#4dc9d3','#29b778','#4d853c','#b78059','#687684','#f1ede0','#d7523f','#b8e5ec','#b68a50','#54351f','#292944'];
 for(let t=0;t<29;t++){let ox=t%8*16,oy=Math.floor(t/8)*16;p.fillStyle=base[t];p.fillRect(ox,oy,16,16);for(let y=0;y<16;y++)for(let x=0;x<16;x++){let n=rng();p.fillStyle=n<.5?'rgba(0,0,0,'+(n*.26)+')':'rgba(255,255,255,'+((n-.5)*.3)+')';p.fillRect(ox+x,oy+y,1,1);}
@@ -322,6 +322,9 @@ function renderPortals(){
   const pulse=.55+.08*Math.sin(clock*3+s.number);
   panel(0,1.02,width,3.95,.12,color.map(c=>c*pulse));
   if(!active)continue;
+  // Cover the whole stone frame only once a game is ready in this slot.
+  const frame=color.map(c=>c*.68);
+  panel(-width/2-.53,0,1.08,6.02,1.08,frame);panel(width/2+.53,0,1.08,6.02,1.08,frame);panel(0,5.02,width+2.13,1.08,1.08,frame);
   panel(-width/2-.16,.86,.22,4.4,.24,color);panel(width/2+.16,.86,.22,4.4,.24,color);panel(0,5.03,width+.5,.22,.24,color);
   for(let i=0;i<3;i++){
    const y=1.1+((clock*.65+i*1.3)%3.8),wide=width*(.56+.36*Math.sin(clock*1.8+i));
@@ -335,6 +338,7 @@ function renderPortals(){
  gl.uniform1f(loc.uGlow,0);
 }
 function departForGame(){online.departing=true;if(online.session)fetch('/api/leave',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+online.session.token},body:'{}',keepalive:true}).catch(()=>{});}
+async function launchPortal(game){if(online.departing)return;const url=portalURL(game);departForGame();let linked=url;try{if(window.VibeProfile){await VibeProfile.ready;linked=await VibeProfile.portal(game.id,url);}}catch{toast('Profile could not link. Open Profile in the game to try again.');}location.assign(linked);}
 function checkPortals(dt){
  portalCooldown=Math.max(0,portalCooldown-dt);const current={x:player.x,y:player.y,z:player.z},previous=lastPortalPosition;lastPortalPosition=current;
  if(!previous||portalCooldown>0||Math.hypot(current.x-previous.x,current.z-previous.z)>2)return;
@@ -342,7 +346,7 @@ function checkPortals(dt){
   const cx=s.x+.5,cz=s.z+.5,before=(previous.x-cx)*s.normalX+(previous.z-cz)*s.normalZ,after=(current.x-cx)*s.normalX+(current.z-cz)*s.normalZ;
   if(before>0&&after<=0){const t=before/(before-after),x=previous.x+(current.x-previous.x)*t,z=previous.z+(current.z-previous.z)*t;
    const lateral=Math.abs((x-cx)*s.normalZ-(z-cz)*s.normalX);
-   if(lateral<s.halfWidth-.15&&current.y<4.8&&current.y+1.7>1){portalCooldown=4;clearInput();releasePointer();departForGame();location.assign(portalURL(gameFor(s.number)));return;}
+   if(lateral<s.halfWidth-.15&&current.y<4.8&&current.y+1.7>1){portalCooldown=4;clearInput();releasePointer();void launchPortal(gameFor(s.number));return;}
   }
  }
 }
@@ -440,7 +444,7 @@ function leaveRoom(){
  $('room-panel').hidden=true;$('room-menu').hidden=true;pause();$('reset').hidden=false;edits.clear();generate();started=false;$('play').textContent='Join online lobby';
 }
 function initOnline(){
- $('launch-game').onclick=departForGame;$('change-room').onclick=()=>openModal('online-join');$('slot-close').onclick=play;$('join-public').onclick=()=>joinRoom(false,true);$('return-public').onclick=()=>joinRoom(false,true);$('join-create').onclick=()=>joinRoom(true);$('join-existing').onclick=()=>joinRoom(false);$('join-cancel').onclick=pause;
+ $('launch-game').onclick=e=>{e.preventDefault();const game=catalog.slots.find(g=>g.url&&new URL(g.url).origin+new URL(g.url).pathname===new URL($('launch-game').href).origin+new URL($('launch-game').href).pathname);if(game)void launchPortal(game);};$('change-room').onclick=()=>openModal('online-join');$('slot-close').onclick=play;$('join-public').onclick=()=>joinRoom(false,true);$('return-public').onclick=()=>joinRoom(false,true);$('join-create').onclick=()=>joinRoom(true);$('join-existing').onclick=()=>joinRoom(false);$('join-cancel').onclick=pause;
  $('hall-button').onclick=()=>{if(HOSTED&&!online.session){openModal('online-join');return;}if(!started){started=true;}teleport('hall');play();};
  $('leave-room').onclick=leaveRoom;
  $('copy-room').onclick=async()=>{const value=location.origin+location.pathname+'?room='+online.session.room;try{await navigator.clipboard.writeText(value);toast('Invite link copied. Room code: '+online.session.room);}catch{$('invite-url').value=value;$('invite-url').hidden=false;$('invite-url').focus();$('invite-url').select();toast('Copy the selected invite link, or share the room code.');}};

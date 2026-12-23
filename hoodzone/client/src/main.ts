@@ -235,6 +235,7 @@ async function boot() {
       else if (st !== 'online' && inLobby && lastLobby?.kind === 'quickplay' && hallRoom !== null) pendingHallJoin = true;
     });
     n.on('welcome', m => {
+      void window.VibeProfile?.ready.then(()=>{if(window.VibeProfile?.token)n.send({t:'setProfile',token:window.VibeProfile.token});});
       lobby.setIdentity(identity.callsign);
       if (pendingHallJoin) {
         pendingHallJoin = false;
@@ -266,6 +267,8 @@ async function boot() {
     });
     n.on('matchStart', m => startOnline(m.start));
     n.on('matchEnd', m => endOnline(m.result));
+    n.on('profileReceipts',m=>{for(const r of m.receipts)window.VibeProfile?.claim(r);});
+    n.on('profileStatus',m=>{if(!m.linked)lobby.showError('Your profile could not link. Open Profile to try again.');});
     lobby.setStatus('connecting');
     n.connect().catch(err => lobby.setStatus('offline', err instanceof Error ? err.message : 'Could not connect'));
   }
@@ -514,6 +517,7 @@ async function boot() {
   hud.setVisible(false);
   lobby.show();
   connectNet();
+  window.addEventListener('vibegame-profile',()=>{if(net?.status==='online'&&window.VibeProfile?.token)net.send({t:'setProfile',token:window.VibeProfile.token});});
 
   const timer = new THREE.Timer();
   timer.connect(document);

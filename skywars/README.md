@@ -3,8 +3,9 @@
 Play portal 3 in the existing public game hall, or open
 https://vibegame-skygarden-lobby.hzhou8.chatgpt.site/skywars/.
 
-Four squads of four start on floating islands. Loot the 24 shared chests with E or
-right-click, bridge toward stronger center loot, and eliminate the other squads.
+Sixteen independent players start on separate floating islands. Loot the 60 shared
+chests with E or right-click, bridge toward stronger center loot, and eliminate
+every other player. SkyWars is solo free-for-all; there are no teams.
 There are no beds or respawns. Chests refill at 90 and 180 seconds; a shrinking ring
 starts after three minutes. Better chest weapons and armor equip automatically.
 
@@ -21,9 +22,9 @@ logic, with separate `sky_rooms` and `sky_sessions` tables in the hall's existin
 database. Full FIFO batches of 16 start immediately. Partial groups launch after
 30 seconds with bots filling the remaining spots. Overflow gets a separate match.
 Public and private hall queues stay separate. Friends entering from one hall before
-its batch launches share the match; choose the same color to share a squad. Finished
-matches automatically return to the original hall. Queueing and eliminated players
-can return early; active squad players retain the Bedwars leave guard.
+its batch launches share the match as opponents. Finished matches automatically
+return to the original hall. Solo players can return early at any time; a bot takes
+over their spot and the departing player receives a loss.
 
 ## Source and updates
 
@@ -49,6 +50,6 @@ network access; Node 24+ is required for SQLite integration tests.
 
 `tests/skywars-server.mjs` covers actual chest use, shared stock, action replay,
 checkpoint restore, natural bot rounds, no respawn, refill/ring, private grouping,
-16-player batches, overflow and guarded return. `tests/skywars-browser.cjs` walks
+16-player batches, overflow, solo return and authoritative shared profile results. `tests/skywars-browser.cjs` walks
 through portal 3 with two independent browsers and checks bot fill, shared loot,
 movement, ten hotbar slots and the original-hall return.

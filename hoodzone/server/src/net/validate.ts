@@ -90,6 +90,8 @@ export function parseClientMessage(raw: string): ClientMessage | null {
       const name = data.name.trim().replace(/\s+/g, ' ');
       return CALLSIGN_RE.test(name) ? { t: 'setCallsign', name } : null;
     }
+    case 'setProfile':
+      return typeof data.token==='string'&&/^[a-f0-9]{64}$/.test(data.token)?{t:'setProfile',token:data.token}:null;
     case 'quickPlay': {
       if (!oneOf(data.mode, MODES)) return null;
       if (data.hallRoom === undefined) return { t: 'quickPlay', mode: data.mode };

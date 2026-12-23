@@ -483,6 +483,7 @@ export interface MatchResult {
 export type ClientMessage =
   | { t: 'hello'; v: number; id: string; name: string }
   | { t: 'setCallsign'; name: string }
+  | { t: 'setProfile'; token: string }
   | { t: 'ping'; at: number }
   | { t: 'quickPlay'; mode: Mode; hallRoom?: string }
   | { t: 'createLobby'; config: LobbyConfig }
@@ -499,6 +500,8 @@ export type ErrorCode = 'bad-message' | 'bad-hello' | 'version' | 'not-found' | 
 export type ServerMessage =
   | { t: 'welcome'; id: string; name: string; time: number }
   | { t: 'callsign'; name: string }
+  | { t: 'profileStatus'; linked: boolean }
+  | { t: 'profileReceipts'; receipts: ProfileReceipt[] }
   | { t: 'pong'; at: number; time: number }
   | { t: 'error'; code: ErrorCode; message: string }
   | { t: 'lobby'; lobby: LobbyView }
@@ -509,3 +512,4 @@ export type ServerMessage =
   | { t: 'matchEnd'; result: MatchResult };
 
 export type { LootItem };
+export interface ProfileReceipt {game:'hoodzone'|'bedwars'|'skywars';payload:string;signature:string}

@@ -118,7 +118,7 @@ export async function liveCatalog(env={}){
  catalogAt=Date.now();return cachedCatalog||FALLBACK_CATALOG;
 }
 export default {async fetch(request,env){try{
- const url=new URL(request.url);if(url.pathname.startsWith('/api/'))return await api(request,env);
+ const url=new URL(request.url);if(url.pathname.startsWith('/api/profile/'))return await VIBE_PROFILES.api(request,env);if(url.pathname.startsWith('/api/'))return await api(request,env);
  if(url.pathname==='/skywars'||url.pathname.startsWith('/skywars/')){
   const inner=new URL(request.url);inner.pathname=url.pathname.slice(8)||'/';
   return await SKYWARS_SERVER.fetch(new Request(inner,request),env);

@@ -10,11 +10,21 @@ const uid=()=>crypto.randomUUID();
 async function tokenHash(token){return [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token)))].map(n=>n.toString(16).padStart(2,'0')).join('');}
 function friendlyName(raw){return String(raw||'Player').normalize('NFKC').replace(/[^a-zA-Z0-9 _-]/g,'').trim().slice(0,20)||'Player';}
 function safeName(raw){let name=friendlyName(raw);return /fuck|shit|bitch|asshole|bastard|dick|cunt|nigg|fagg|retard/i.test(name)?'Player':name;}
+const reportedProfiles=new WeakMap();
+async function saveProfileResults(db,data,engine,matchId,now){
+ let reported=reportedProfiles.get(db);if(!reported){reported=new Map();reportedProfiles.set(db,reported);}
+ for(const p of data.roster){if(!p.profileId)continue;const departed=data.profileDeparted?.[p.id];if(engine.winner===null&&!departed)continue;
+  const key=matchId+':'+p.profileId;if(reported.has(key))continue;
+  const actor=engine.inspect().bots.find(b=>b.humanId===p.id);
+  await VIBE_PROFILES.record(db,{profileId:p.profileId,game:'skywars',matchId,outcome:departed?'loss':engine.winner===-1?'draw':engine.winner===p.team?'win':'loss',kills:departed?.kills??actor?.kills??data.profileFinalKills?.[p.id]??0,ended:departed?.ended??data.winnerSince??now});
+  reported.set(key,true);if(reported.size>2048)reported.delete(reported.keys().next().value);
+ }
+}
 function fail(message,status=400){let e=Error(message);e.status=status;throw e;}
 async function locked(id,fn){let previous=locks.get(id)||Promise.resolve(),done;let gate=new Promise(r=>done=r);locks.set(id,gate);await previous;try{return await fn();}finally{done();if(locks.get(id)===gate)locks.delete(id);}}
 async function room(db,id){return db.prepare('SELECT id, version, data, last_tick FROM sky_rooms WHERE id = ?').bind(id).first();}
 async function ensureLobby(db,mode,now){let id='lobby:'+mode;await db.prepare('INSERT OR IGNORE INTO sky_rooms (id,version,data,last_tick,updated) VALUES (?,0,?,?,?)').bind(id,JSON.stringify({players:[],assignments:{},launchAt:0}),now,now).run();return id;}
-function balance(players){let counts=[0,0,0,0];for(let p of players.slice(0,16))if(p.team>=0)counts[p.team]++;return counts.indexOf(Math.min(...counts));}
+function balance(players){return players.length%16;}
 async function mutateLobby(db,mode,change,now,lobby=mode){
  const id=await ensureLobby(db,lobby,now);
  return locked(id,async()=>{for(let tries=0;tries<8;tries++){
@@ -27,8 +37,7 @@ async function mutateLobby(db,mode,change,now,lobby=mode){
   const matches=[];
   // Drain each complete FIFO group immediately. A partial group gets 30 seconds.
   while(data.players.length>=16||(data.players.length&&data.launchAt&&now>=data.launchAt)){
-   const roster=data.players.splice(0,16),counts=[0,0,0,0];
-   for(const p of roster){if(!Number.isInteger(p.team)||p.team<0||p.team>3||counts[p.team]>=4)p.team=counts.indexOf(Math.min(...counts));counts[p.team]++;}
+   const roster=data.players.splice(0,16);roster.forEach((p,i)=>p.team=i);
    const matchId=uid(),engine=createEngine();engine.create(roster,mode);
    matches.push({id:matchId,data:{mode,roster,presence:Object.fromEntries(roster.map(p=>[p.id,now])),engine:engine.save(),winnerSince:null}});
    for(const p of roster)data.assignments[p.id]={id:matchId,mode,team:p.team,at:now};
@@ -73,16 +82,16 @@ async function play(db,session,matchId,input,actions,now,leave=false,cursor={},h
   cache.delete(matchId); // Never retain a partly stepped or failed checkpoint.
   if(!engine.inspect().bots.some(b=>b.humanId===session.id))return{lobby:true};
   data.presence[session.id]=now;
-  for(let [pid,seen] of Object.entries(data.presence))if(now-seen>MATCH_TIMEOUT){engine.disconnect(pid);delete data.presence[pid];}
+  for(let [pid,seen] of Object.entries(data.presence))if(now-seen>MATCH_TIMEOUT){const actor=engine.inspect().bots.find(b=>b.humanId===pid);if(engine.winner===null)(data.profileDeparted??={})[pid]={kills:actor?.kills||0,ended:now};else (data.profileFinalKills??={})[pid]=actor?.kills||0;engine.disconnect(pid);delete data.presence[pid];}
   let remaining=Math.min(.5,Math.max(0,(now-row.last_tick)/1000));while(remaining>.00001){let dt=Math.min(1/30,remaining);engine.step(dt);remaining-=dt;}
   // Advance the previous controls first. Newly received controls apply from now,
   // rather than retroactively moving a player during the preceding network delay.
-  if(leave)engine.disconnect(session.id);else engine.input(session.id,input,actions);
+  if(leave){const actor=engine.inspect().bots.find(b=>b.humanId===session.id);if(engine.winner===null)(data.profileDeparted??={})[session.id]={kills:actor?.kills||0,ended:now};else (data.profileFinalKills??={})[session.id]=actor?.kills||0;engine.disconnect(session.id);}else engine.input(session.id,input,actions);
   if(engine.winner!==null)data.winnerSince??=now;
   data.engine=engine.save();
   const encoded=JSON.stringify(data);
   let result=await db.prepare('UPDATE sky_rooms SET data = ?, last_tick = ?, updated = ?, version = version + 1 WHERE id = ? AND version = ?').bind(encoded,now,now,matchId,row.version).run();
-  if(result.meta.changes){cache.set(matchId,{engine,version:row.version+1,row:{id:matchId,version:row.version+1,data:encoded,last_tick:now},readUntil});if(cache.size>4)cache.delete(cache.keys().next().value);return leave?{left:true}:{snapshot:engine.snapshot(session.id,cursor)};}
+  if(result.meta.changes){cache.set(matchId,{engine,version:row.version+1,row:{id:matchId,version:row.version+1,data:encoded,last_tick:now},readUntil});if(cache.size>4)cache.delete(cache.keys().next().value);if(engine.winner!==null||leave||Object.keys(data.profileDeparted||{}).length)await saveProfileResults(db,data,engine,matchId,now);return leave?{left:true}:{snapshot:engine.snapshot(session.id,cursor)};}
   // Contended matches briefly use read-before-write, avoiding repeated failed
   // optimistic writes while players are served by different Worker instances.
   readUntil=now+5000;
@@ -97,20 +106,25 @@ export async function api(request,env,now=Date.now()){
  if(!body||typeof body!=='object'||Array.isArray(body))fail('Invalid game request.');
  let path=url.pathname.slice(5),db=env.DB;
  if(path==='join'){
-  let id=uid(),token=uid()+uid(),name=safeName(body.name),mode=body.mode==='easy'?'easy':'normal';
+  let id=uid(),token=uid()+uid(),name=safeName(body.name),mode=body.mode==='easy'?'easy':'normal';const profile=await VIBE_PROFILES.identify(db,body.profileToken);
   const privateRoom=String(body.room||'').toUpperCase();if(privateRoom&&privateRoom!=='PUBLIC'&&!/^[A-Z2-9]{6}$/.test(privateRoom))fail('Invalid private room code.');
   const lobby=privateRoom&&privateRoom!=='PUBLIC'?'private:'+privateRoom+':'+mode:mode,session={id,name,mode,lobby};
-  let r=await mutateLobby(db,mode,data=>{if(data.players.length>=MAX_WAITING)fail('This lobby is full. Try again in 30 seconds.',409);let team=data.players.length<16?balance(data.players):-1;data.players.push({id,name,team,seen:now});},now,lobby);
+  let r=await mutateLobby(db,mode,data=>{if(data.players.length>=MAX_WAITING)fail('This lobby is full. Try again in 30 seconds.',409);let team=data.players.length<16?balance(data.players):-1;data.players.push({id,name,team,seen:now,...(profile?{profileId:profile.id}:{})});},now,lobby);
   const hash=await tokenHash(token);await db.prepare('INSERT INTO sky_sessions (id,token_hash,name,mode,created,lobby) VALUES (?,?,?,?,?,?)').bind(id,hash,name,mode,now,lobby).run();rememberSession(db,hash,session,now);
   return json({session:{...session,token},...lobbyResponse(r.data,session,now)});
  }
  if(path==='play')return json(await play(db,null,body.match,body.input||{},Array.isArray(body.actions)?body.actions:[],now,false,{worldVersion:body.worldVersion,chatId:body.chatId},await tokenHash(readToken(request))));
  let session=await getSession(db,request,now);const guardedReturn=path==='return';let eligibleReturnMatch=null;
+ if(path==='profile'){
+  const profile=await VIBE_PROFILES.identify(db,body.profileToken);if(!profile)fail('Link a valid profile first.',401);
+  const r=await mutateLobby(db,session.mode,data=>{const p=data.players.find(p=>p.id===session.id);if(p)p.profileId=profile.id;return data.assignments[session.id];},now,session.lobby||session.mode);
+  if(r.result)await locked(r.result.id,async()=>{for(let n=0;n<8;n++){const row=await room(db,r.result.id),data=JSON.parse(row.data),p=data.roster.find(p=>p.id===session.id);if(p)p.profileId=profile.id;const ok=await db.prepare('UPDATE sky_rooms SET data=?,version=version+1 WHERE id=? AND version=?').bind(JSON.stringify(data),row.id,row.version).run();if(ok.meta.changes){matchCache(db).delete(row.id);return;}}fail('Profile link is busy. Try again.',409);});
+  return json({profileLinked:true});
+ }
  if(guardedReturn){
   // Recheck on the server: a queued client may have entered a match since its last reply.
   const lobby=await room(db,'lobby:'+(session.lobby||session.mode));
   const assignment=lobby&&JSON.parse(lobby.data).assignments[session.id];
-  if(assignment){const matchRow=await room(db,assignment.id);if(matchRow){const data=JSON.parse(matchRow.data),engine=createEngine();engine.load(data.engine);const s=engine.snapshot(session.id);if(s&&s.winner===null&&!s.you.eliminated)fail('Your team match is still active. Return after elimination or match end.',409);}}
   eligibleReturnMatch=assignment?.id||null;path='leave';
  }
  if(path==='lobby'||path==='team'||path==='leave'){
@@ -118,7 +132,7 @@ export async function api(request,env,now=Date.now()){
    let p=data.players.find(p=>p.id===session.id),assignment=data.assignments[session.id];
    if(path==='leave'){if(guardedReturn&&assignment&&assignment.id!==eligibleReturnMatch)fail('A team match just started. Return after elimination or match end.',409);data.players=data.players.filter(p=>p.id!==session.id);return assignment||null;}
    if(p)p.seen=now;
-   if(path==='team'&&!assignment){if(!p||data.players.indexOf(p)>=16)fail('Your group will choose teams after the current lobby launches.',409);if(!Number.isInteger(body.team)||body.team<0||body.team>3)fail('Choose a valid team.');if(data.players.slice(0,16).filter(other=>other.id!==p.id&&other.team===body.team).length>=4)fail('That team is full. Choose another color.',409);p.team=body.team;}
+   if(path==='team')fail('SkyWars is solo free-for-all. There are no teams.',409);
    if(!p&&!assignment&&path!=='leave')fail('You left the lobby. Join again.',401);
   },now,session.lobby||session.mode);
   if(path==='leave'){if(r.result)await play(db,session,r.result.id,{},[],now,true);return json({left:true});}

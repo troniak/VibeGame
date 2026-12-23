@@ -1,6 +1,8 @@
 // SkyWars rules around the original Bedwars renderer, controls and bot brain.
 // This runs inside that game's closure in the browser and authoritative engine.
 let skyState={chests:[],refills:0,nextRefill:90,stormAt:0,lastTeam:0};
+// One simulation side per player: every other player is an enemy.
+TEAM.splice(0,TEAM.length,...Array.from({length:16},(_,i)=>({name:'Player '+(i+1),color:['#ff7070','#71b8ff','#79e59d','#ffe173','#d59aff','#77e8e0','#ffac78','#fa8bce'][i%8],wool:8+i%4,x:Math.round(Math.sin(i*Math.PI/8)*42),z:Math.round(Math.cos(i*Math.PI/8)*42)})));
 BLOCKS[29]={name:'SkyWars loot chest',tile:29,top:5,bottom:5,hard:999};
 function skyRadius(){return Math.max(9,65-Math.max(0,elapsed-180)*.16);}
 function skyContents(id,tier,round=0){
@@ -16,13 +18,12 @@ function skyChest(x,z,tier='outer',team=null){
 function skyBuildWorld(){
  for(const c of chunks.values())gl.deleteBuffer(c.buffer);world.clear();chunks.clear();npcs=[];generators=[];enderChests=[];
  skyState={chests:[],refills:0,nextRefill:90,stormAt:0,lastTeam:0};
- for(let i=0;i<4;i++){
-  const t=TEAM[i];island(t.x,t.z,8);teams[i].bedAlive=false;
+ for(let i=0;i<TEAM.length;i++){
+  const t=TEAM[i];island(t.x,t.z,5);teams[i].bedAlive=false;
   const center=basePoint(i,0,-3);teams[i].bed={x:Math.floor(center.x),y:1,z:Math.floor(center.z)};teams[i].bed2={...teams[i].bed};
-  for(const side of [-3,0,3]){const p=basePoint(i,side,1),c=skyChest(p.x,p.z,'home',i);if(side===0)enderChests[i]={x:c.x,y:1,z:c.z,team:i};}
+  for(const side of [-2,0,2]){const p=basePoint(i,side,1);skyChest(p.x,p.z,'home',i);}
   const forge=basePoint(i,0,5);generators.push({kind:'forge',team:i,...forge,y:1.15,t:-1e9,g:-1e9,stock:0});
-  for(const side of [-6,6]){const p=basePoint(i,side,-1);for(let y=1;y<=3;y++)setBlock(Math.floor(p.x),y,Math.floor(p.z),22,{map:true});setBlock(Math.floor(p.x),4,Math.floor(p.z),t.wool,{map:true});}
-  const tree=basePoint(i,4,5);for(let y=1;y<4;y++)setBlock(Math.floor(tree.x),y,Math.floor(tree.z),4,{map:true});for(let dx=-1;dx<=1;dx++)for(let dz=-1;dz<=1;dz++)setBlock(Math.floor(tree.x)+dx,4,Math.floor(tree.z)+dz,20,{map:true});
+  const tree=basePoint(i,2,3);for(let y=1;y<4;y++)setBlock(Math.floor(tree.x),y,Math.floor(tree.z),4,{map:true});for(let dx=-1;dx<=1;dx++)for(let dz=-1;dz<=1;dz++)setBlock(Math.floor(tree.x)+dx,4,Math.floor(tree.z)+dz,20,{map:true});
  }
  const outer=[[0,22],[0,-22],[22,0],[-22,0],[-20,-20],[-20,20],[20,-20],[20,20]];
  outer.forEach(([x,z],i)=>{island(x,z,4,i<4?2:6);skyChest(x,z);generators.push({kind:i%2?'diamond':'emerald',x:x+.5,y:1.15,z:z+.5,t:-1e9,stock:0});setBlock(x-2,1,z-2,23,{map:true});setBlock(x+2,1,z+2,18,{map:true});});
@@ -59,7 +60,7 @@ function skyTick(dt){
 }
 const skyOriginalBuild=buildWorld,skyOriginalReset=reset,skyOriginalBots=updateBots,skyOriginalSelect=selectBotTask,skyOriginalGenerators=updateGenerators,skyOriginalUse=useItem;
 buildWorld=skyBuildWorld;
-reset=function(){skyOriginalReset();EASY.buildTime=0;EASY.stagger=0;for(const t of teams)t.bedAlive=false;for(const b of bots){b.wait=0;b.bag=starterBotBag();b.bag[1]={id:'wool',n:64};b.wallet={iron:0,gold:0,diamond:0,emerald:0};}wallet={iron:0,gold:0,diamond:0,emerald:0};inventory[1]={id:'wool',n:64};bedEvent=true;};
+reset=function(){skyOriginalReset();EASY.buildTime=0;EASY.stagger=0;for(const t of teams)t.bedAlive=false;bots.forEach((b,i)=>{const team=i+1;Object.assign(b,{team,member:0,brain:newBrain(0),...basePoint(team,0,0),y:1,wait:0,path:[],goal:null,task:null,openingDone:false,openingGoal:basePoint(team,0,-1)});b.bag=starterBotBag();b.bag[1]={id:'wool',n:64};b.wallet={iron:0,gold:0,diamond:0,emerald:0};});wallet={iron:0,gold:0,diamond:0,emerald:0};inventory[1]={id:'wool',n:64};bedEvent=true;refreshTeamPersonalities();};
 nextBotPurchase=function(){return null;};
 updateGenerators=function(dt){for(const g of generators){g.t=-1e9;g.g=-1e9;g.stock=0;}skyOriginalGenerators(dt);};
 selectBotTask=function(b,raidsAllowed){
@@ -75,6 +76,10 @@ selectBotTask=function(b,raidsAllowed){
 updateBots=function(dt){skyOriginalBots(dt);skyTick(dt);};
 useItem=function(){const hit=raycast(eye(),direction(),4.5);if(hit?.block.skyChest!==undefined){if(typeof online!=='undefined'&&online.active)return onlineCommand('use');return skyLoot(player,skyState.chests[hit.block.skyChest]);}return skyOriginalUse();};
 function skyPrepareMatch(){for(const t of teams)t.bedAlive=false;for(const b of bots){b.wait=0;b.bag[1]={id:'wool',n:64};b.wallet={iron:0,gold:0,diamond:0,emerald:0};}bedEvent=true;}
+const skyHUD=renderHUD;
+renderHUD=function(){skyHUD();const alive=teams.filter(t=>t.alive).length;hudHTML('scoreboard','<b>SKYWARS</b><div>SOLO FREE-FOR-ALL</div><div class="rule"></div><div>Players left <strong>'+alive+'/16</strong></div><div>Eliminations <strong>'+kills+'</strong></div><div class="rule"></div><div>One life · No teams</div>');$('brand').innerHTML='SKYWARS<small>SOLO · 16 PLAYERS · ONE LIFE</small>';if(typeof online!=='undefined'&&online.active)$('onlineConnection').textContent='SOLO · '+(online.session?.name||'Player')+' · '+(online.playerCount||1)+' online';};
+checkWin=function(){refreshTeams();const alive=teams.map((t,i)=>t.alive?i:null).filter(i=>i!==null);if(alive.length<=1&&state!=='gameover'){openOverlay('death');state='gameover';$('deathTag').textContent=alive[0]===myTeam()?'LAST PLAYER STANDING':'MATCH FINISHED';$('deathTitle').textContent=alive[0]===myTeam()?'You won!':alive.length?'Player '+(alive[0]+1)+' won!':'Draw';$('deathText').textContent='Solo SkyWars · One life · Every player for themselves';$('playAgain').classList.remove('hidden');clearInput();}};
+if(typeof paintLobby==='function')paintLobby=function(r){if(r.match){enterOnlineMatch(r);return;}$('lobbyStatus').textContent=(onlineRoom?'Private room '+onlineRoom:'Public')+' · Solo free-for-all · '+r.players.length+' / 16 players';$('lobbyCountdown').textContent=r.launchAt?'Match launches in '+Math.max(0,Math.ceil((r.launchAt-r.now)/1000))+' seconds · starts sooner at 16 players':'Waiting for players';$('lobbyQueue').textContent=r.queued?r.queued+' waiting for the next match.':'Each player has their own island. Empty spots fill with bots.';$('lobbyTeams').innerHTML='';for(let i=0;i<16;i++){const tile=document.createElement('section');tile.className='lobbyTeam skySeat';tile.textContent=r.players[i]?.name||'Bot · open spot';$('lobbyTeams').append(tile);}$('lobbyModeNote').textContent='No teams. Every other player is an opponent.';};
 if(typeof applyOnlineSnapshot==='function'){
  const skyApply=applyOnlineSnapshot;
  applyOnlineSnapshot=function(s,ref){const draw=s?.winner===-1;skyApply(draw?{...s,winner:0}:s,ref);if(s?.sky){skyState.nextRefill=s.sky.nextRefill;skyState.refills=s.sky.refills;skyState.radius=s.sky.radius;for(const item of s.sky.chests){const c=skyState.chests[item.id];if(c)c.remaining=item.remaining;}}if(draw){$('deathTag').textContent='NO SURVIVORS';$('deathTitle').textContent='Draw';}};
@@ -84,7 +89,7 @@ if(typeof onlineAim==='function'){
 }
 const skyBridge=bridgeCandidate;bridgeCandidate=function(){if(raycast(eye(),direction(),4.5)?.block.skyChest!==undefined)return null;return skyBridge();};
 const skyRender=render;
-render=function(){skyRender();const note=$('skywarsInfo');if(note){note.classList.toggle('hidden',!['playing','spectating','chat','death'].includes(state));note.textContent='SKYWARS · ONE LIFE · '+(skyState.nextRefill?'Chests refill in '+Math.max(0,Math.ceil(skyState.nextRefill-elapsed))+'s':'Fight for the last squad')+(elapsed>=180?' · Sky ring '+Math.round(skyState.radius||skyRadius())+'m':'');}
+render=function(){skyRender();const note=$('skywarsInfo');if(note){note.classList.toggle('hidden',!['playing','spectating','chat','death'].includes(state));note.textContent='SOLO SKYWARS · '+(skyState.nextRefill?'Chests refill in '+Math.max(0,Math.ceil(skyState.nextRefill-elapsed))+'s':'Be the last player standing')+(elapsed>=180?' · Sky ring '+Math.round(skyState.radius||skyRadius())+'m':'');}
  for(const c of skyState.chests){drawBox(c.tier==='mid'?18:16,c.x+.4,1.35,c.z-.025,.2,.3,.06);}
  if(elapsed>=180){const r=skyState.radius||skyRadius();for(let i=0;i<32;i++){const a=i*Math.PI/16;drawBox(19,Math.cos(a)*r,1,Math.sin(a)*r,.18,4,.18,0,[1.2,.6,1.5]);}}
 };

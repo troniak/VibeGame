@@ -24,24 +24,24 @@ const hallHook=`globalThis.__skyHall={get(){return{room:online.session?.room,col
   await a.evaluate(()=>__skyHall.prepare());
   const colors=await a.evaluate(()=>__skyHall.get().colors);assert(colors.every(c=>c.ready==='ready'&&Math.max(...c.color)-Math.min(...c.color)>.5),'all three online portals use energetic color palettes');
   fs.mkdirSync(path.join(root,'test-results'),{recursive:true});await a.screenshot({path:path.join(root,'test-results/skywars-portal.png')});
-  await a.evaluate(()=>__skyHall.cross());await a.waitForURL('**/skywars/**');await a.waitForSelector('#lobbyTeams button');
-  await b.evaluate(()=>{__skyHall.prepare();__skyHall.cross();});await b.waitForURL('**/skywars/**');await b.waitForSelector('#lobbyTeams button');
-  await b.locator('#lobbyTeams button').first().click();
+  const profileId=await a.evaluate(async()=>{await VibeProfile.ready;return VibeProfile.profile.id;});await a.evaluate(()=>__skyHall.cross());await a.waitForURL('**/skywars/**');await a.waitForSelector('#lobbyTeams .skySeat');assert.equal(await a.evaluate(async()=>{await VibeProfile.ready;return VibeProfile.profile.id;}),profileId,'walking through the portal preserves the shared profile');
+  await b.evaluate(()=>{__skyHall.prepare();__skyHall.cross();});await b.waitForURL('**/skywars/**');await b.waitForSelector('#lobbyTeams .skySeat');
+
   offset+=15000;await new Promise(r=>setTimeout(r,1200));offset+=15010;
   await a.waitForFunction(()=>globalThis.__skyTest?.get().active);await b.waitForFunction(()=>globalThis.__skyTest?.get().active);
-  const first=await a.evaluate(()=>__skyTest.get()),peer=await b.evaluate(()=>__skyTest.get());assert.equal(first.match,peer.match);assert.equal(first.actors.length,15);assert.equal(await a.locator('#hotbar .slot').count(),10);assert.equal(await a.locator('#hotbar .key').last().textContent(),'0');
+  const first=await a.evaluate(()=>__skyTest.get()),peer=await b.evaluate(()=>__skyTest.get());assert.equal(first.match,peer.match);assert.equal(first.actors.length,15);assert.notEqual(first.player.x,peer.player.x,'players start on separate islands');assert.equal(await a.locator('#hotbar .slot').count(),10);assert.equal(await a.locator('#hotbar .key').last().textContent(),'0');
   const slotRows=await a.locator('#hotbar .slot').evaluateAll(slots=>slots.map(s=>s.getBoundingClientRect().top));assert(slotRows.every(y=>Math.abs(y-slotRows[0])<1),'ten slots remain in one row');
   await a.bringToFront();if(await a.locator('#pause').isVisible())await a.click('#resume');
-  await a.evaluate(()=>{const s=__skyTest.get();__skyTest.view(Math.atan2(s.player.x-.5,s.player.z-39.5),-.38);});await a.keyboard.press('e');
+  await a.evaluate(()=>{const s=__skyTest.get();__skyTest.view(Math.atan2(s.player.x-.5,s.player.z-43.5),-.8);});await a.keyboard.press('e');
   await a.waitForFunction(()=>__skyTest.get().inventory[0]?.id!=='woodSword');await a.waitForFunction(()=>__skyTest.get().chests[1].remaining===0);await b.waitForFunction(()=>__skyTest.get().chests[1].remaining===0);
   await a.keyboard.press('0');assert.equal(await a.evaluate(()=>__skyTest.get().selected),9);
   await a.keyboard.press('1');const before=await a.evaluate(()=>__skyTest.get().player.x);await a.keyboard.down('d');await a.waitForTimeout(300);await a.keyboard.up('d');await a.waitForFunction(x=>Math.abs(__skyTest.get().player.x-x)>.3,before);
-  await b.waitForFunction(id=>__skyTest.get().actors.some(p=>p.id===id&&p.x>1.5),first.id);
+  const movedX=await a.evaluate(()=>__skyTest.get().player.x);await b.waitForFunction(({id,x})=>__skyTest.get().actors.some(p=>p.id===id&&Math.abs(p.x-x)<.3),{id:first.id,x:movedX});
   await a.screenshot({path:path.join(root,'test-results/skywars-match.png')});
-  await a.keyboard.press('Escape');await a.waitForSelector('#pause:not(.hidden)');assert(await a.locator('#returnHallPause').isDisabled(),'active squad matches retain their leave guard');
+  await a.keyboard.press('Escape');await a.waitForSelector('#pause:not(.hidden)');assert(!(await a.locator('#returnHallPause').isDisabled()),'solo matches allow early return');
   const row=sqlite.prepare('SELECT data FROM sky_rooms WHERE id=?').get(first.match),data=JSON.parse(row.data),engine=createEngine();engine.load(data.engine);for(const actor of engine.inspect().bots)if(actor.team!==0){actor.hp=0;actor.respawn=Infinity;}engine.step(1/30);data.engine=engine.save();sqlite.prepare('UPDATE sky_rooms SET data=?,version=version+1 WHERE id=?').run(JSON.stringify(data),first.match);
   await a.route('https://vibegame-skygarden-lobby.hzhou8.chatgpt.site/**',r=>r.fulfill({contentType:'text/html',body:'<h1>Returned to game hall</h1>'}));
   await a.waitForURL('https://vibegame-skygarden-lobby.hzhou8.chatgpt.site/**',{timeout:15000});assert.equal(new URL(a.url()).searchParams.get('room'),room);assert.equal(new URL(a.url()).searchParams.get('resume'),'1');
-  assert.deepEqual(errors,[]);console.log('PASS SkyWars browser: colorful portals, actual slot-3 crossing, same-room friends, bot-filled match, ten slots/0 key, E shared-chest loot, remote movement, guarded exit and automatic original-hall return.');
+  assert.deepEqual(errors,[]);console.log('PASS SkyWars browser: colorful portals, actual slot-3 crossing, same-room friends, bot-filled match, ten slots/0 key, E shared-chest loot, remote movement, solo exit and automatic original-hall return.');
  }finally{await browser?.close();server.closeAllConnections();await new Promise(r=>server.close(r));sqlite.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});
