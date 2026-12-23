@@ -1,5 +1,5 @@
 {
   "url": "https://bedwars-recreation-sky-lobby.hzhou8.chatgpt.site",
-  "sha256": "33d3fc09bd29d1acecb9c1705ac6acd1bef72e97add094ceb85b3975a94cb77e",
+  "sha256": "7dc3804747e4de7aadb9e9a3a53c9a46969d477bf283f6ea3e85a8a9ba1eb459",
   "description": "Unmodified published Bedwars source. SkyWars reuses its controls, renderer and bots through variant-runtime.js."
 }

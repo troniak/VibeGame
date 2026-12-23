@@ -20,7 +20,7 @@ There are 24 walk-through portals: 12 in the outer ring facing inward and 12 in 
 - **Slots 4–24** are marked **Coming soon**, ready for future games.
 
 Ready portals have bright colored energy, animated ribbons and sparks: purple for
-Bedwars, cyan for HoodZone and gold for SkyWars. Ready games also color their whole portal frame. Future slots retain inactive stone frames.
+Bedwars, cyan for HoodZone and gold for SkyWars. Ready games use ordinary textured wool frames contrasting with their portal: green for Bedwars, red for HoodZone and blue for SkyWars. Future slots retain inactive stone frames.
 
 The Bedwars doorway points to **https://bedwars-recreation-sky-lobby.hzhou8.chatgpt.site**, rather than embedding an old copy. Every time Bedwars is republished to that address, the doorway opens that updated version. Players already inside Bedwars should finish their match and reload to receive a new published client.
 

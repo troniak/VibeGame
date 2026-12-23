@@ -53,3 +53,9 @@ checkpoint restore, natural bot rounds, no respawn, refill/ring, private groupin
 16-player batches, overflow, solo return and authoritative shared profile results. `tests/skywars-browser.cjs` walks
 through portal 3 with two independent browsers and checks bot fill, shared loot,
 movement, ten hotbar slots and the original-hall return.
+
+SkyWars preserves Bedwars’ balanced, bold, sneaky and careful bot personalities,
+including its physical block and ender-pearl clutch behavior. Only their
+objectives change to looting and solo opponents. `tests/skywars-bots.mjs` checks
+unchanged inherited clutch code, all four personalities, paid rescue attempts
+and checkpoint continuity using the real SkyWars simulation.

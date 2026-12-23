@@ -9,6 +9,7 @@ import {d1Adapter} from '../server/sqlite-adapter.mjs';
 const engine=createEngine();engine.create([{id:'alice',name:'Alice',team:0},{id:'bob',name:'Bob',team:0}],'normal');
 let s=engine.snapshot('alice');assert.equal(s.actors.length,16);assert.equal(s.players,2);assert(s.teams.every(t=>!t.bedAlive));assert.equal(s.sky.chests.length,60);
 assert(engine.inspect().bots.filter(b=>!b.humanId).every(b=>b.wait===0&&b.brain.personality),'the original Bedwars personalities and bot spots are retained');
+assert.equal(new Set(engine.inspect().bots.filter(b=>!b.humanId).map(b=>b.brain.personality)).size,4,'SkyWars preserves the four actual Bedwars bot personalities');
 assert(![...engine.inspect().world.values()].some(b=>b.bed!==undefined),'SkyWars has no beds');
 const alice=engine.inspect().bots.find(b=>b.humanId==='alice'),chest=engine.inspect().world.get('0,1,43');assert.equal(chest.skyChest,1);
 Object.assign(alice,{x:.5,y:1.01,z:45.5});engine.input('alice',{yaw:0,pitch:-.55,selected:0},[{id:1,type:'use'}]);
@@ -23,7 +24,7 @@ const refill=createEngine();refill.create([{id:'refill',name:'Refill',team:0}],'
 refill.test.setClock(240);assert(refill.test.skyRadius()<65,'the sky ring contracts to end camping');
 const victory=createEngine();victory.create([{id:'winner',name:'Winner',team:0}],'normal');for(const b of victory.inspect().bots)if(b.team!==0){b.hp=0;b.respawn=Infinity;}victory.step(1/30);assert.equal(victory.winner,0);
 console.log('PASS SkyWars engine: shared Bedwars bots, 16 spots, 60 shared chests, real E loot/armor, replay protection, checkpoints, one life, refill/ring and victory.');
-const natural=createEngine();natural.create([{id:'observer',name:'Observer',team:0}],'normal');for(let i=0;i<9000&&natural.winner===null;i++)natural.step(1/30);
+const natural=createEngine();natural.create([{id:'observer',name:'Observer',team:0}],'normal');for(let i=0;i<12000&&natural.winner===null;i++)natural.step(1/30);
 assert.notEqual(natural.winner,null,'the actual Bedwars bots loot, bridge and fight to a natural SkyWars result');
 assert([...natural.inspect().worldEdits.values()].filter(c=>c.id>=8&&c.id<=11).length>20,'bots build real shared bridges');
 

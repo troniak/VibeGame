@@ -315,16 +315,19 @@ function renderPortals(){
   const game=gameFor(s.number),active=game.status==='ready',x=s.x+.5,z=s.z+.5,width=s.halfWidth*2-.05;
   if(Math.hypot(player.x-x,player.z-z)>85)continue;
   const color=active?portalColor(game,s.number):[.32,.3,.4];
-  const panel=(lateral,y,w,h,depth,tint,forward=0)=>{
+  const panel=(lateral,y,w,h,depth,tint,forward=0,tile=active?23:7)=>{
    const cx=x+s.normalZ*lateral+s.normalX*forward,cz=z-s.normalX*lateral+s.normalZ*forward;
-   drawBox(active?23:7,cx-(s.acrossX?w:depth)/2,y,cz-(s.acrossX?depth:w)/2,s.acrossX?w:depth,h,s.acrossX?depth:w,0,tint);
+   drawBox(tile,cx-(s.acrossX?w:depth)/2,y,cz-(s.acrossX?depth:w)/2,s.acrossX?w:depth,h,s.acrossX?depth:w,0,tint);
   };
   const pulse=.55+.08*Math.sin(clock*3+s.number);
   panel(0,1.02,width,3.95,.12,color.map(c=>c*pulse));
   if(!active)continue;
-  // Cover the whole stone frame only once a game is ready in this slot.
-  const frame=color.map(c=>c*.68);
-  panel(-width/2-.53,0,1.08,6.02,1.08,frame);panel(width/2+.53,0,1.08,6.02,1.08,frame);panel(0,5.02,width+2.13,1.08,1.08,frame);
+  // Ready frames use ordinary lit voxel blocks in a contrasting palette.
+  const frameTile=game.id==='bedwars'?10:game.id==='hoodzone'?8:game.id==='skywars'?9:[10,8,9,11][s.number%4],radius=s.halfWidth+.5;
+  gl.uniform1f(loc.uGlow,0);
+  for(const side of [-1,1])for(let level=1;level<=4;level++)panel(side*radius,level-.025,1.05,1.05,1.05,[1,1,1],0,frameTile);
+  for(let lateral=-radius;lateral<=radius;lateral++)panel(lateral,4.975,1.05,1.05,1.05,[1,1,1],0,frameTile);
+  gl.uniform1f(loc.uGlow,1);
   panel(-width/2-.16,.86,.22,4.4,.24,color);panel(width/2+.16,.86,.22,4.4,.24,color);panel(0,5.03,width+.5,.22,.24,color);
   for(let i=0;i<3;i++){
    const y=1.1+((clock*.65+i*1.3)%3.8),wide=width*(.56+.36*Math.sin(clock*1.8+i));

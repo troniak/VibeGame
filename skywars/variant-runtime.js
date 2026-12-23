@@ -60,7 +60,7 @@ function skyTick(dt){
 }
 const skyOriginalBuild=buildWorld,skyOriginalReset=reset,skyOriginalBots=updateBots,skyOriginalSelect=selectBotTask,skyOriginalGenerators=updateGenerators,skyOriginalUse=useItem;
 buildWorld=skyBuildWorld;
-reset=function(){skyOriginalReset();EASY.buildTime=0;EASY.stagger=0;for(const t of teams)t.bedAlive=false;bots.forEach((b,i)=>{const team=i+1;Object.assign(b,{team,member:0,brain:newBrain(0),...basePoint(team,0,0),y:1,wait:0,path:[],goal:null,task:null,openingDone:false,openingGoal:basePoint(team,0,-1)});b.bag=starterBotBag();b.bag[1]={id:'wool',n:64};b.wallet={iron:0,gold:0,diamond:0,emerald:0};});wallet={iron:0,gold:0,diamond:0,emerald:0};inventory[1]={id:'wool',n:64};bedEvent=true;refreshTeamPersonalities();};
+reset=function(){skyOriginalReset();EASY.buildTime=0;EASY.stagger=0;for(const t of teams)t.bedAlive=false;bots.forEach((b,i)=>{const team=i+1;Object.assign(b,{team,member:0,...basePoint(team,0,0),y:1,wait:0,path:[],goal:null,task:null,openingDone:false,openingGoal:basePoint(team,0,-1)});b.bag=starterBotBag();b.bag[1]={id:'wool',n:64};b.wallet={iron:0,gold:0,diamond:0,emerald:0};});wallet={iron:0,gold:0,diamond:0,emerald:0};inventory[1]={id:'wool',n:64};bedEvent=true;refreshTeamPersonalities();};
 nextBotPurchase=function(){return null;};
 updateGenerators=function(dt){for(const g of generators){g.t=-1e9;g.g=-1e9;g.stock=0;}skyOriginalGenerators(dt);};
 selectBotTask=function(b,raidsAllowed){
