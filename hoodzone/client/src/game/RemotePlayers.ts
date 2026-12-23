@@ -66,6 +66,7 @@ const FREEFALL_LIFT = 0.9;
 
 /** Picks the clip for a remote from its state and horizontal speed (m/s) and vertical speed. */
 export function chooseClip(e: Pick<EntitySnap, 'life' | 'crouching'> & { air?: EntitySnap['air'] }, speed: number, vy: number): CharacterClip {
+  if (e.life === 'dead') return 'death';
   if (e.air === 'parachute') return 'parachute';
   if (e.air === 'freefall') return 'fall';
   if (e.life === 'downed') return 'downed';
@@ -83,6 +84,8 @@ export class RemotePlayers {
   private readonly flashMat: THREE.SpriteMaterial;
   private readonly targets: THREE.Object3D[] = [];
   private readonly tmp = new THREE.Vector3();
+  /** Final-kill replay: show the eliminated player falling instead of hiding them. */
+  showDead = false;
 
   constructor(private readonly scene: THREE.Scene, private readonly assets: AssetManagerApi, private selfTeam: number) {
     this.root.name = 'remote-players';
@@ -215,7 +218,7 @@ export class RemotePlayers {
     r.vy += ((teleport ? 0 : dy / step) - r.vy) * k;
     r.lastX = e.x; r.lastY = e.y; r.lastZ = e.z;
 
-    const dead = e.life === 'dead';
+    const dead = e.life === 'dead' && !this.showDead;
     r.holder.visible = !dead;
     if (dead) { r.flash.visible = false; return; }
 
@@ -238,7 +241,8 @@ export class RemotePlayers {
     // Animation and downed / freefall pose.
     const downed = e.life === 'downed';
     const air = e.air ?? null;
-    r.rig.play(chooseClip(e, r.speed, r.vy), 0.2);
+    const clip = chooseClip(e, r.speed, r.vy);
+    if (clip !== 'death' || r.rig.state !== 'death') r.rig.play(clip, 0.2);
     if (air === 'freefall') {
       r.pose.rotation.x = FREEFALL_TILT;
       r.pose.position.set(0, FREEFALL_LIFT, 0);

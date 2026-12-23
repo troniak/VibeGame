@@ -155,13 +155,14 @@ describe('movement', () => {
   it('cannot walk through a building on Kestrel Isle', () => {
     const isl = createIsland();
     // A building with flat-ish open ground to its east.
+    // (0.9 m from its corner, where the wall has no door or window.)
     const b = isl.buildings.find(bb => {
       const x = bb.x + bb.w / 2 + 4;
-      return bb.h > 3 && Math.abs(isl.heightAt(x, bb.z) - bb.y) < 1.5
+      return bb.arch === 'apartment' && Math.abs(isl.heightAt(x, bb.z) - bb.y) < 1.5
         && !isl.buildings.some(o => o !== bb && Math.abs(o.x - x) < o.w / 2 + 3 && Math.abs(o.z - bb.z) < o.d / 2 + 3);
     })!;
     expect(b).toBeDefined();
-    const s = createMoveState(isl, b.x + b.w / 2 + 4, b.z);
+    const s = createMoveState(isl, b.x + b.w / 2 + 4, b.z - b.d / 2 + 0.9);
     run(isl, s, BTN.forward | BTN.sprint, 120, -Math.PI / 2); // west, into the wall
     expect(s.x).toBeGreaterThanOrEqual(b.x + b.w / 2 + PLAYER_RADIUS - 1e-6);
     expect(s.x).toBeLessThan(b.x + b.w / 2 + PLAYER_RADIUS + 0.05);

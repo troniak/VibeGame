@@ -10,12 +10,13 @@
  * Shapes:
  *  - tree  : vertical cylinder around the trunk (not the canopy). Not standable.
  *  - rock  : ellipsoid ("dome"): standable, with a rounded top.
- *  - crate / cache : yaw-rotated box (OBB in XZ, flat in Y). Standable.
+ *  - crate / cache / box : yaw-rotated box (OBB in XZ, flat in Y). World props are one or more boxes each.
  */
 import { dcos, dsin } from './detmath';
 import type { Island } from './island';
 import type { LootContainer } from './loot';
 import { hash2 } from './rng';
+import { propBoxes } from './worldProps';
 
 // Keep in sync with client/src/world/WorldView.ts (TREE_MAX, ROCK_COUNT, TREE_COUNT): WorldView draws the
 // first TREE_MAX spots of island.treeSpots(TREE_MAX + ROCK_COUNT) as trees and the rest as rocks.
@@ -33,6 +34,18 @@ const CELL = 16;
 const SHAPE_CYL = 0, SHAPE_BOX = 1, SHAPE_DOME = 2;
 
 export type PropKind = 'tree' | 'rock' | 'crate' | 'cache' | 'box';
+
+export type TreeSpecies = 'conifer' | 'broadleaf' | 'birch';
+/** Species of tree spot `i`: conifers on high ground and in the mix below, broadleaves and birches elsewhere. */
+export function treeSpecies(i: number, y: number, seed: number): TreeSpecies {
+  if (y > 16) return 'conifer';
+  const h = hash2(i, 77, seed);
+  return h < 0.42 ? 'conifer' : h < 0.78 ? 'broadleaf' : 'birch';
+}
+/** Trunk collider per species (metres at scale 1). */
+export const TRUNK: Record<TreeSpecies, { r: number; h: number }> = {
+  conifer: { r: 0.22, h: 2.2 }, broadleaf: { r: 0.26, h: 2.6 }, birch: { r: 0.13, h: 4 },
+};
 
 export interface PropCollider {
   readonly index: number;
@@ -257,6 +270,20 @@ export class PropColliders {
     return best;
   }
 
+  /** Lowest underside at or above `fromY` of a box over a circle at (x, z), or Infinity (open container roofs). */
+  ceilingAt(x: number, z: number, radius: number, fromY: number): number {
+    let best = Infinity;
+    const cell = this.cells[this.cellOf(z) * this.n + this.cellOf(x)];
+    for (let k = 0; k < cell.length; k++) {
+      const p = this.props[cell[k]];
+      if (!p.enabled || p.shape !== SHAPE_BOX || p.y0 < fromY || p.y0 >= best) continue;
+      const wx = x - p.x, wz = z - p.z;
+      const lx = p.cos * wx - p.sin * wz, lz = p.sin * wx + p.cos * wz;
+      if (Math.abs(lx) < p.hw + radius && Math.abs(lz) < p.hd + radius) best = p.y0;
+    }
+    return best;
+  }
+
   /**
    * Nearest prop hit along a ray (dir need not be unit length; distances are in units of |dir|), within
    * maxDist, or null. Props the origin is inside are ignored. Walks the grid cells along the ray (DDA).
@@ -383,11 +410,10 @@ export function buildPropColliders(island: Island, containers: readonly LootCont
   const trees = Math.min(PROP_TREE_MAX, spots.length);
   for (let i = 0; i < trees; i++) {
     const t = spots[i];
-    // WorldView: base at y - 0.25; conifer (trunk 2.2 m) vs broadleaf (3.0 m) by the same hash; trunk radius
-    // tapers 0.26-0.28 -> 0.16-0.17, so ~0.22 on average. Sunk 0.5 m below the base for sloped ground.
-    const conifer = t.y > 16 || hash2(i, 77, seed) < 0.58;
+    // WorldView: base at y - 0.25, species and trunk as TRUNK. Sunk 0.5 m below the base for sloped ground.
+    const trunk = TRUNK[treeSpecies(i, t.y, seed)];
     const base = t.y - 0.25;
-    set.addCylinder('tree', i, t.x, t.z, 0.22 * t.scale, base - 0.5, base + (conifer ? 2.2 : 3.0) * t.scale, false);
+    set.addCylinder('tree', i, t.x, t.z, trunk.r * t.scale, base - 0.5, base + trunk.h * t.scale, false);
   }
   for (let i = trees; i < spots.length; i++) {
     const r = spots[i], ri = i - trees;
@@ -402,6 +428,13 @@ export function buildPropColliders(island: Island, containers: readonly LootCont
     const size = c.kind === 'cache' ? CACHE_SIZE : CRATE_SIZE;
     set.addBox(c.kind, c.id, c.x, c.z, size.w, size.d, c.y - 0.3, c.y + size.h, (c.id * 2.399) % (Math.PI * 2), true);
   }
+  // Containers, vehicles, walls and fences (worldProps.ts): `id` is the prop's index in island.props.
+  island.props?.forEach((p, i) => {
+    const cos = dcos(p.yaw), sin = dsin(p.yaw);
+    for (const b of propBoxes(p.kind)) {
+      set.addBox('box', i, p.x + cos * b.x + sin * b.z, p.z - sin * b.x + cos * b.z, b.w, b.d, p.y + b.y0, p.y + b.y1, p.yaw, b.standable);
+    }
+  });
   if (opts.treeLimit !== undefined) set.setTreeLimit(opts.treeLimit);
   return set;
 }

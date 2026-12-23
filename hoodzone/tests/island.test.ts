@@ -140,14 +140,21 @@ describe('buildings', () => {
     expect(bad).toEqual([]);
   });
 
-  it('surfaceAt returns the roof from above and the ground from below', () => {
+  it('surfaceAt returns the roof from above and the ground floor from below', () => {
     expect(island.buildings.length).toBeGreaterThan(0);
     for (const b of island.buildings) {
-      const top = b.y + b.h;
-      expect(island.surfaceAt(b.x, b.z, top + 5)).toBeCloseTo(top, 6);
-      expect(island.surfaceAt(b.x, b.z)).toBeCloseTo(top, 6);
-      const ground = island.heightAt(b.x, b.z);
-      expect(island.surfaceAt(b.x, b.z, b.y + 0.5)).toBeCloseTo(ground, 6);
+      if (b.arch === 'gas') continue; // open forecourt between the shop and the canopy
+      const roof = island.surfaceAt(b.x, b.z);
+      expect(roof).toBeGreaterThan(b.y + 2.4);
+      expect(roof).toBeLessThanOrEqual(b.y + b.h + 1e-6);
+      expect(island.surfaceAt(b.x, b.z, roof + 5)).toBeCloseTo(roof, 6);
+      expect(island.groundAt!(b.x, b.z)).toBeCloseTo(island.heightAt(b.x, b.z), 6);
+    }
+  });
+
+  it('stand on lots levelled to the building, so terrain never pokes through a floor', () => {
+    for (const b of island.buildings) for (const fx of [-0.5, -0.25, 0, 0.25, 0.5]) for (const fz of [-0.5, -0.25, 0, 0.25, 0.5]) {
+      expect(island.heightAt(b.x + fx * b.w, b.z + fz * b.d)).toBeCloseTo(b.y, 3);
     }
   });
 });

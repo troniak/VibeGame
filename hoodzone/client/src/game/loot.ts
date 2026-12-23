@@ -4,6 +4,7 @@
  */
 import * as THREE from 'three';
 import type { Island } from '../../../shared/src/island';
+import { islandSolids } from '../../../shared/src/solids';
 import { describeItem, type LootContainer, type LootItem, type LootLayout } from '../../../shared/src/loot';
 import { AMMO_NAMES, RARITIES } from '../../../shared/src/weapons';
 import type { AssetKey, AssetManagerApi } from '../types';
@@ -60,6 +61,15 @@ export function itemLabel(item: LootItem): string {
   }
 }
 
+/** An open column whose vertex colours fade to nothing at the top (the beam material is additive). */
+function beamGeometry(height: number): THREE.BufferGeometry {
+  const g = new THREE.CylinderGeometry(0.045, 0.07, height, 8, 6, true).translate(0, height / 2, 0);
+  const pos = g.getAttribute('position'), col = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) col.fill(Math.max(0, 1 - pos.getY(i) / height) ** 1.5, i * 3, i * 3 + 3);
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  return g;
+}
+
 export class LootManager {
   private readonly root = new THREE.Group();
   private readonly grid = new Map<number, Interactable[]>();
@@ -74,7 +84,9 @@ export class LootManager {
   private time = 0;
   private cullTimer = 0;
   private readonly ringGeo = new THREE.RingGeometry(0.32, 0.46, 28).rotateX(-Math.PI / 2);
-  private readonly beamGeo = new THREE.CylinderGeometry(0.035, 0.06, 2.6, 8, 1, true).translate(0, 1.3, 0);
+  /** Beam over a weapon: short indoors, a tall fading column outdoors so drops can be spotted across a field. */
+  private readonly beamGeo = beamGeometry(2.4);
+  private readonly tallBeamGeo = beamGeometry(14);
   private readonly ringMats = new Map<string, THREE.MeshBasicMaterial>();
   private readonly beamMats = new Map<string, THREE.MeshBasicMaterial>();
 
@@ -131,7 +143,7 @@ export class LootManager {
     const k = `${color}:${opacity}`;
     let m = this.beamMats.get(k);
     if (!m) {
-      m = new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide });
+      m = new THREE.MeshBasicMaterial({ color, transparent: true, opacity, vertexColors: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide });
       this.beamMats.set(k, m);
     }
     return m;
@@ -165,7 +177,8 @@ export class LootManager {
       ring.position.y = 0.03;
       ring.renderOrder = 1;
       obj.add(ring);
-      const beam = new THREE.Mesh(this.beamGeo, this.beamMat(color, 0.12 + tier * 0.06));
+      const outdoors = islandSolids(this.island).ceilingAt(x, z, 0.3, y + 0.5) === Infinity;
+      const beam = new THREE.Mesh(outdoors ? this.tallBeamGeo : this.beamGeo, this.beamMat(color, 0.12 + tier * 0.06));
       beam.renderOrder = 2;
       obj.add(beam);
       spinner.position.y = 0.45;
@@ -346,6 +359,7 @@ export class LootManager {
     this.grid.clear();
     this.ringGeo.dispose();
     this.beamGeo.dispose();
+    this.tallBeamGeo.dispose();
     for (const m of this.ringMats.values()) m.dispose();
     for (const m of this.beamMats.values()) m.dispose();
     this.ringMats.clear();

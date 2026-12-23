@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { WEAPON_IDS } from '../shared/src/weapons';
 import { ambienceTargets, GameAudio, PLANE_LINGER } from '../client/src/audio/GameAudio';
+import { STEP_PROFILES } from '../client/src/audio/cues';
 import {
   distanceCutoff, distanceGain, footstepGain, footstepInterval, FootstepTracker, MAX_HEAR_DISTANCE, spatialize,
   VoiceLimiter, type VoiceHandle,
@@ -9,6 +10,8 @@ import type { HitKind, HudState, SoundCue } from '../client/src/types';
 
 const HITS: HitKind[] = ['body', 'head', 'armor', 'armor-break', 'kill'];
 const UIS = ['click', 'countdown', 'go', 'victory', 'defeat', 'gulag-win', 'gulag-lose'] as const;
+
+const SURFACES = ['grass', 'dirt', 'concrete', 'wood', 'metal', 'water'] as const;
 
 function allCues(): SoundCue[] {
   const cues: SoundCue[] = [];
@@ -21,6 +24,8 @@ function allCues(): SoundCue[] {
   for (const h of HITS) cues.push({ kind: 'hit', hit: h });
   for (const k of ['hurt', 'pickup', 'plate', 'medkit', 'eject', 'deploy', 'land'] as const) cues.push({ kind: k });
   for (const ui of UIS) cues.push({ kind: 'ui', ui });
+  for (const surface of SURFACES) for (const shell of [false, true]) cues.push({ kind: 'casing', surface, shell, x: 1, y: 0, z: 1 });
+  cues.push({ kind: 'ads', on: true }, { kind: 'ads', on: false });
   return cues;
 }
 
@@ -320,6 +325,12 @@ describe('GameAudio with a fake AudioContext', () => {
     a.update(null, 0.016, L);
     a.update(plane, 0.016, L); // a new plane ride lifts the hold
     expect(ctx.sources.size).toBeGreaterThan(baseline);
+  });
+
+  it('has a distinct footstep for every surface', () => {
+    const profiles = SURFACES.map(k => JSON.stringify(STEP_PROFILES[k]));
+    expect(profiles).not.toContain(undefined);
+    expect(new Set(profiles).size).toBe(SURFACES.length);
   });
 
   it('footsteps play on foot, not in the air', () => {

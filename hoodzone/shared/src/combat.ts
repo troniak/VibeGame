@@ -5,6 +5,7 @@
  */
 import type { PropColliders } from './colliders';
 import type { Island } from './island';
+import { islandSolids } from './solids';
 import { MAX_REWIND_MS, TICK_RATE, type Hitbox, type RayHit, type Vec3 } from './protocol';
 import type { WeaponDef } from './weapons';
 import { dcos, dhypot3, dsin } from './detmath';
@@ -157,52 +158,18 @@ export function raycastHitboxes(origin: Vec3, dir: Vec3, maxRange: number, boxes
 
 // ---------- World ----------
 
-interface Aabb { minX: number; minY: number; minZ: number; maxX: number; maxY: number; maxZ: number }
-
-const boxCache = new WeakMap<Island, Aabb[]>();
-function buildingBoxes(island: Island): Aabb[] {
-  let boxes = boxCache.get(island);
-  if (!boxes) {
-    // Same boxes as the client's traceWorld (walls extend 2 m below the foundation).
-    boxes = island.buildings.map(b => ({
-      minX: b.x - b.w / 2, maxX: b.x + b.w / 2, minY: b.y - 2, maxY: b.y + b.h, minZ: b.z - b.d / 2, maxZ: b.z + b.d / 2,
-    }));
-    boxCache.set(island, boxes);
-  }
-  return boxes;
-}
-
-function rayAabb(o: Vec3, d: Vec3, box: Aabb, maxT: number): number | null {
-  let tMin = 0, tMax = maxT;
-  const axes: [number, number, number, number][] = [
-    [o.x, d.x, box.minX, box.maxX],
-    [o.y, d.y, box.minY, box.maxY],
-    [o.z, d.z, box.minZ, box.maxZ],
-  ];
-  for (const [oo, dd, lo, hi] of axes) {
-    if (Math.abs(dd) < 1e-12) {
-      if (oo < lo || oo > hi) return null;
-      continue;
-    }
-    let t1 = (lo - oo) / dd, t2 = (hi - oo) / dd;
-    if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
-    if (t1 > tMin) tMin = t1;
-    if (t2 < tMax) tMax = t2;
-    if (tMin > tMax) return null;
-  }
-  return tMin;
-}
-
 const TERRAIN_STEP = 1;
 const TERRAIN_CEILING = 80;
 const WATER_LEVEL = 0;
 
 /** March the ray over the walkable surface (terrain, bridge decks, water plane), then refine by bisection. */
 function rayTerrain(island: Island, o: Vec3, d: Vec3, maxT: number): number | null {
+  // Buildings are hit exactly through their solids, so march the bare ground where the island offers it.
+  const ground = island.groundAt ?? island.surfaceAt;
   const below = (t: number) => {
     const y = o.y + d.y * t;
-    // fromY = y: decks/roofs above the ray are passed under (building walls come from the AABBs).
-    return y <= Math.max(island.surfaceAt(o.x + d.x * t, o.z + d.z * t, y), WATER_LEVEL);
+    // fromY = y: decks above the ray are passed under.
+    return y <= Math.max(ground(o.x + d.x * t, o.z + d.z * t, y), WATER_LEVEL);
   };
   if (below(0)) return 0;
   let prev = 0;
@@ -228,10 +195,8 @@ function rayTerrain(island: Island, o: Vec3, d: Vec3, maxT: number): number | nu
  */
 export function raycastWorld(island: Island, origin: Vec3, dir: Vec3, maxRange: number, props: PropColliders | null = null): number | null {
   let best = rayTerrain(island, origin, dir, maxRange);
-  for (const box of buildingBoxes(island)) {
-    const t = rayAabb(origin, dir, box, best ?? maxRange);
-    if (t !== null && t > 0 && (best === null || t < best)) best = t;
-  }
+  const s = islandSolids(island).raycast(origin, dir, best ?? maxRange);
+  if (s !== null && (best === null || s < best)) best = s;
   if (props) {
     const t = props.raycast(origin, dir, best ?? maxRange);
     if (t !== null && (best === null || t < best)) best = t;

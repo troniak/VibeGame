@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import { createIsland, DEFAULT_ISLAND } from '../../shared/src/island';
 import { generateLoot } from '../../shared/src/loot';
 import { AssetManager } from './assets/AssetManager';
-import { createWorldView } from './world/WorldView';
+import { createWorldView, installEnvironment } from './world/WorldView';
 import { Input } from './game/input';
 import { LockFlow, type LockAction, type Screen } from './game/lockflow';
 import { canExitToHall, hallExitReason } from './game/hallExit';
@@ -54,7 +54,7 @@ const pixelRatioFor = (q: Quality) => Math.min(window.devicePixelRatio, q === 'h
 // MSAA is fixed when the WebGL context is created, so a Quality change only toggles it on the next load
 // (the settings menu says so). Pixel ratio and shadows change live.
 const bootAntialias = settings.quality !== 'low';
-const renderer = new THREE.WebGLRenderer({ antialias: bootAntialias, powerPreference: 'high-performance' });
+const renderer = new THREE.WebGLRenderer({ antialias: bootAntialias, stencil: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(pixelRatioFor(settings.quality));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -118,6 +118,7 @@ async function boot() {
   await assets.load();
   const world = createWorldView(island, assets, settings.quality);
   scene.add(world.root);
+  installEnvironment(renderer, scene);
 
   const input = new Input(renderer.domElement);
   const hud = new Hud(uiRoot, island);
@@ -207,6 +208,9 @@ async function boot() {
   }, { returnUrl });
   lobby.setIdentity(identity.callsign);
   let inLobby = false;
+  /** The final-kill replay and victory dance, while they play. */
+  let ceremony: { skip(): void; finish(): void } | null = null;
+  let eliminatedAt = 0;
 
   function connectNet(): void {
     net?.close();
@@ -280,6 +284,8 @@ async function boot() {
     pendingRejoin = false;
     netSession = new NetGameSession({ scene, camera, island, loot, assets, input, settings, events, net, start: m, world });
     session = netSession;
+    // Build the plane, operator and effect shaders while the Play prompt is up, not on the first frame of play.
+    renderer.compileAsync(scene, camera).catch(() => { /* they compile on first use instead */ });
     lobby.hide();
     results.hide();
     hud.setVisible(true);
@@ -335,15 +341,41 @@ async function boot() {
   }
 
   function endOnline(result: MatchResult): void {
-    if (!netSession) return;
-    teardownOnline();
-    audio.play({ kind: 'ui', ui: !result.aborted && result.placement <= 1 ? 'victory' : 'defeat' });
-    showResults(result, false);
+    if (!netSession || ceremony) return;
+    const won = !result.aborted && result.placement <= 1;
+    const finish = (sound: boolean) => {
+      ceremony = null;
+      caption.hidden = true;
+      teardownOnline();
+      if (sound) audio.play({ kind: 'ui', ui: won ? 'victory' : 'defeat' });
+      showResults(result, false);
+    };
+    // Eliminated a while ago and reading the results: just update them. Otherwise play the ending first.
+    if (eliminatedShown && performance.now() - eliminatedAt > 1500) { finish(true); return; }
+    const mine = !!currentStart && result.winners.includes(currentStart.selfId);
+    const shown = netSession.beginVictory(result, phase => {
+      caption.classList.toggle('is-dance', phase === 'dance');
+      captionTitle.textContent = phase === 'replay' ? 'Final kill' : mine ? 'Victory' : 'Winner';
+      captionName.textContent = phase === 'replay' ? '' : result.winnerNames.join(' & ');
+      if (phase === 'dance') audio.play({ kind: 'ui', ui: won ? 'victory' : 'defeat' });
+    });
+    if (!shown) { finish(true); return; }
+    const skipAfter = performance.now() + 700;
+    ceremony = { skip: () => { if (performance.now() > skipAfter) finish(false); }, finish: () => finish(false) };
+    results.hide();
+    releaseToMenus();
+    input.clear();
+    input.exitLock();
+    hideScreens();
+    audio.silence();
+    hud.setVisible(false);
+    caption.hidden = false;
   }
 
   /** Eliminated with no teammate to watch: show the result now instead of a frozen view until matchEnd. */
   function showEliminated(result: MatchResult): void {
     eliminatedShown = true;
+    eliminatedAt = performance.now();
     audio.silence();
     audio.play({ kind: 'ui', ui: 'defeat' });
     releaseToMenus();
@@ -355,10 +387,22 @@ async function boot() {
   }
 
   function abortOnline(message: string): void {
+    if (ceremony) return; // the match is already decided: the results follow the ending
     teardownOnline();
     showLobby();
     lobby.showError(message);
   }
+
+  // Lower-third over the final-kill replay and the victory dance.
+  const caption = document.createElement('div');
+  caption.className = 'hz-ceremony';
+  caption.hidden = true;
+  const captionTitle = document.createElement('b'), captionName = document.createElement('span'), captionSkip = document.createElement('small');
+  captionSkip.textContent = 'Click or press Space to skip';
+  caption.append(captionTitle, captionName, captionSkip);
+  uiRoot.append(caption);
+  listen(window, 'pointerdown', () => ceremony?.skip());
+  listen<KeyboardEvent>(window, 'keydown', e => { if (ceremony && (e.code === 'Space' || e.code === 'Enter' || e.code === 'Escape')) { e.preventDefault(); ceremony.skip(); } });
 
   // Shown over the restored screen when the browser refused pointer lock.
   const lockHint = document.createElement('div');
@@ -499,15 +543,16 @@ async function boot() {
       }
     }
     input.endFrame();
-    if (netSession && !eliminatedShown) {
+    if (netSession && !eliminatedShown && !ceremony) {
       const out = netSession.eliminatedResult();
       if (out) showEliminated(out);
     }
     if (menu.isOpen) menu.refreshReturnAvailability();
     start.refreshReturnAvailability();
     session?.render(dt);
+    if (ceremony && netSession?.victoryDone) ceremony.finish();
     world.update(dt, camera.position);
-    if (session) {
+    if (session && !ceremony) {
       const hudState = session.hudState();
       hud.setFov(camera.fov);
       hud.update(hudState, dt);

@@ -7,6 +7,12 @@
 import { POIS, ROAD_LINKS, RIVER_POINTS, type PoiDef } from './map';
 import { dcos, dhypot, dsin } from './detmath';
 import { clamp, createRng, fbm, lerp } from './rng';
+import { islandSolids } from './solids';
+import {
+  ARCHETYPE_COLORS, ARCHETYPE_SIZE, POI_ARCHETYPES, archetypeHeight, buildStructure,
+  type Archetype, type Face, type Structure,
+} from './structures';
+import { generateWorldProps, type WorldProp } from './worldProps';
 
 export interface IslandConfig {
   seed: number;
@@ -56,8 +62,14 @@ export const MAX_ISLAND_SIZE = 4000;
 /** Height returned for positions that cannot be sampled (non-finite input): open ocean floor. */
 const OCEAN_FLOOR = -14;
 
-/** Axis-aligned box sitting on the ground. Players collide with it and can stand on it. */
-export interface Building { poi: string; x: number; z: number; w: number; d: number; h: number; y: number; color: number }
+/**
+ * A building's axis-aligned footprint and overall height. With `arch` it is an enterable structure (walls,
+ * floors, stairs: see structures.ts and Island.structures); without, a solid box you can stand on (Gulag cover).
+ */
+export interface Building {
+  poi: string; x: number; z: number; w: number; d: number; h: number; y: number; color: number;
+  arch?: Archetype; face?: Face; floors?: number; variant?: number;
+}
 
 export interface Island {
   config: IslandConfig;
@@ -69,6 +81,12 @@ export interface Island {
   roads: Road[];
   bridges: Bridge[];
   buildings: Building[];
+  /** Enterable interiors, one per building (absent: buildings are solid boxes). */
+  structures?: Structure[];
+  /** Outdoor cover: containers, vehicles, walls (absent = none). Collision comes from colliders.ts. */
+  props?: WorldProp[];
+  /** Terrain and bridge decks only, no buildings (absent: use surfaceAt). */
+  groundAt?(x: number, z: number, fromY?: number): number;
   /** Ground height (terrain only) via the cached grid, bilinear. Below SEA_LEVEL is water. */
   heightAt(x: number, z: number): number;
   /** Walkable surface: terrain, bridge decks and building roofs. `fromY` ignores roofs above it (+ step). */
@@ -240,35 +258,63 @@ export function createIsland(config: IslandConfig = DEFAULT_ISLAND): Island {
   }
 
   const rng = createRng(seed * 31 + 5);
-  const palette: Record<string, number[]> = {
-    urban: [0x8c8f99, 0xa7826a, 0x6f7d8c, 0xb9b3a5, 0x5d6470],
-    military: [0x5f6b4c, 0x6e7458, 0x4c5640, 0x7a7a68],
-    industrial: [0x8a6a52, 0x707780, 0x9c8f78, 0x5c6168],
-    coastal: [0xe8dcc2, 0x9fc3d1, 0xd8b98a, 0xf0efe8],
-    rural: [0xa0522d, 0xc8a16a, 0x8b5a3c, 0xd9cfb8],
-  };
   const buildings: Building[] = [];
   const roadNear = (x: number, z: number, m: number) => roads.some(r => segDist(x, z, r.a, r.b).d < r.width / 2 + m);
+  // Ground under a building is flattened to its floor out to `apron`, so terrain never pokes through.
+  const apron = step * 1.05, lotGap = Math.max(5, apron * 2 + 0.6);
   for (const p of pois) {
-    let placed = 0, tries = 0;
-    const tall = p.kind === 'urban' ? 14 : p.kind === 'industrial' ? 9 : 6;
-    while (placed < p.buildings && tries++ < 400) {
-      const ang = rng() * Math.PI * 2, rad = Math.sqrt(rng()) * p.radius * 0.85;
-      const x = p.x + dcos(ang) * rad, z = p.z + dsin(ang) * rad;
-      const w = (8 + rng() * 10) * k, d = (8 + rng() * 10) * k;
-      const h = 4 + rng() * tall;
-      if (roadNear(x, z, Math.max(w, d) / 2 + 2)) continue;
-      if (polyDist(x, z, river) < riverHalfWidth * 3 + Math.max(w, d)) continue;
-      if (buildings.some(o => Math.abs(o.x - x) < (o.w + w) / 2 + 5 && Math.abs(o.z - z) < (o.d + d) / 2 + 5)) continue;
-      // Lowest ground under the footprint (corners, edge midpoints, centre) so no corner hangs in the air.
-      let y = Infinity;
-      for (const fx of [-0.5, 0, 0.5]) for (const fz of [-0.5, 0, 0.5]) y = Math.min(y, heightAt(x + fx * w, z + fz * d));
-      if (y < 1) continue;
-      const colors = palette[p.kind];
-      buildings.push({ poi: p.id, x, z, w, d, h, y, color: colors[Math.floor(rng() * colors.length)] });
-      placed++;
+    const plan = POI_ARCHETYPES[p.id] ?? ['shop'];
+    for (let n = 0; n < p.buildings; n++) {
+      const arch = plan[n % plan.length], dim = ARCHETYPE_SIZE[arch];
+      const floors = dim.floors[0] + Math.floor(rng() * (dim.floors[1] - dim.floors[0] + 1));
+      const colors = ARCHETYPE_COLORS[arch], color = colors[Math.floor(rng() * colors.length)];
+      const variant = Math.floor(rng() * 1000);
+      for (let tries = 0; tries < 90; tries++) {
+        const ang = rng() * Math.PI * 2, rad = Math.sqrt(rng()) * p.radius * 0.88;
+        const x = p.x + dcos(ang) * rad, z = p.z + dsin(ang) * rad;
+        // The front faces the middle of the POI.
+        const face: Face = Math.abs(p.x - x) > Math.abs(p.z - z) ? (p.x > x ? 1 : 3) : (p.z > z ? 0 : 2);
+        const w = face % 2 ? dim.d : dim.w, d = face % 2 ? dim.w : dim.d;
+        if (roadNear(x, z, Math.max(w, d) / 2 + 2)) continue;
+        if (polyDist(x, z, river) < riverHalfWidth * 3 + Math.max(w, d)) continue;
+        if (buildings.some(o => Math.abs(o.x - x) < (o.w + w) / 2 + lotGap && Math.abs(o.z - z) < (o.d + d) / 2 + lotGap)) continue;
+        let lo = Infinity, hi = -Infinity;
+        for (const fx of [-0.6, 0, 0.6]) for (const fz of [-0.6, 0, 0.6]) {
+          const g = heightAt(x + fx * w, z + fz * d);
+          lo = Math.min(lo, g); hi = Math.max(hi, g);
+        }
+        if (lo < 1.2 || hi - lo > 3.5) continue;
+        buildings.push({ poi: p.id, x, z, w, d, h: archetypeHeight(arch, floors), y: (lo + hi) / 2, color, arch, face, floors, variant });
+        break;
+      }
     }
   }
+  // Flatten the lots: level under each footprint and its apron, easing back to the hillside over 7 m.
+  const EASE = 7;
+  const natural = grid.slice();
+  const lotY = new Float64Array(n * n), lotW = new Float64Array(n * n), lotD = new Float64Array(n * n).fill(Infinity);
+  for (const b of buildings) {
+    const m = apron + EASE;
+    const i0 = Math.max(0, Math.floor((b.x - b.w / 2 - m + half) / step)), i1 = Math.min(n - 1, Math.ceil((b.x + b.w / 2 + m + half) / step));
+    const j0 = Math.max(0, Math.floor((b.z - b.d / 2 - m + half) / step)), j1 = Math.min(n - 1, Math.ceil((b.z + b.d / 2 + m + half) / step));
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const dx = Math.max(0, Math.abs(-half + i * step - b.x) - b.w / 2), dz = Math.max(0, Math.abs(-half + j * step - b.z) - b.d / 2);
+      const dist = Math.max(dx, dz) <= apron ? 0 : dhypot(dx, dz);
+      if (dist > m) continue;
+      const q = j * n + i, w = dist === 0 ? 1e9 : 1 / (dist * dist);
+      lotY[q] += b.y * w; lotW[q] += w; lotD[q] = Math.min(lotD[q], dist);
+    }
+  }
+  for (let q = 0; q < grid.length; q++) {
+    if (lotW[q] > 0) grid[q] = lerp(lotY[q] / lotW[q], natural[q], smoothstep(apron, apron + EASE, lotD[q]));
+  }
+  // Heights are stored as float32: sit each building on exactly what heightAt returns.
+  for (const b of buildings) b.y = heightAt(b.x, b.z);
+  const structures = buildings.map(buildStructure);
+  const solids = islandSolids({ buildings, structures });
+  const props = generateWorldProps({
+    seed, scale: k, half, pois, roads, buildings, heightAt, roadNear, riverHalfWidth, riverDistance: (x, z) => polyDist(x, z, river),
+  });
 
   function bridgeY(x: number, z: number): number | null {
     let best: number | null = null;
@@ -283,19 +329,16 @@ export function createIsland(config: IslandConfig = DEFAULT_ISLAND): Island {
     return best;
   }
 
+  function groundAt(x: number, z: number, fromY = Infinity): number {
+    const y = heightAt(x, z);
+    const by = bridgeY(x, z);
+    return by !== null && by <= fromY + 0.6 ? Math.max(y, by) : y;
+  }
+
   function surfaceAt(x: number, z: number, fromY = Infinity): number {
     if (!Number.isFinite(x) || !Number.isFinite(z)) return OCEAN_FLOOR;
     if (Number.isNaN(fromY)) fromY = Infinity;
-    let y = heightAt(x, z);
-    const by = bridgeY(x, z);
-    if (by !== null && by <= fromY + 0.6) y = Math.max(y, by);
-    for (const b of buildings) {
-      if (Math.abs(x - b.x) <= b.w / 2 && Math.abs(z - b.z) <= b.d / 2) {
-        const top = b.y + b.h;
-        if (top <= fromY + 0.6) y = Math.max(y, top);
-      }
-    }
-    return y;
+    return Math.max(groundAt(x, z, fromY), solids.topAt(x, z, fromY + 0.6));
   }
 
   function treeSpots(count: number) {
@@ -309,14 +352,15 @@ export function createIsland(config: IslandConfig = DEFAULT_ISLAND): Island {
       if (pois.some(p => dhypot(x - p.x, z - p.z) < p.radius * 1.1)) continue;
       if (roadNear(x, z, 3)) continue;
       if (polyDist(x, z, river) < riverHalfWidth * 3) continue;
+      if (props.some(p => Math.abs(p.x - x) < 5 && Math.abs(p.z - z) < 5)) continue;
       out.push({ x, z, y, scale: 0.7 + r() * 0.8 });
     }
     return out;
   }
 
   return {
-    config, size, half, pois, river, riverHalfWidth, roads, bridges, buildings,
-    heightAt, surfaceAt,
+    config, size, half, pois, river, riverHalfWidth, roads, bridges, buildings, structures, props,
+    heightAt, surfaceAt, groundAt,
     riverDistance: (x, z) => polyDist(x, z, river),
     isLand: (x, z) => heightAt(x, z) > SEA_LEVEL + 0.5,
     treeSpots,

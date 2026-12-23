@@ -101,9 +101,10 @@ describe('raycastWorld', () => {
   const island = createIsland(DEFAULT_ISLAND);
 
   it('hits the wall of a building', () => {
-    const b = island.buildings[0];
-    const y = b.y + b.h * 0.6;
-    const origin = { x: b.x - b.w / 2 - 6, y, z: b.z };
+    // Just above the ground: every outside wall is solid there except in a doorway.
+    const b = island.structures!.find(s => s.building.arch === 'apartment')!.building;
+    const y = b.y + 0.4;
+    const origin = { x: b.x - b.w / 2 - 6, y, z: b.z - b.d / 2 + 1 };
     const t = raycastWorld(island, origin, { x: 1, y: 0, z: 0 }, 100);
     expect(t).not.toBeNull();
     expect(t!).toBeLessThanOrEqual(6 + 1e-6);

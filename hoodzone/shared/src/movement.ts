@@ -10,7 +10,8 @@
  */
 import { stepAir } from './drop';
 import type { PropColliders } from './colliders';
-import type { Building, Island } from './island';
+import type { Island } from './island';
+import { islandSolids, type SolidSet } from './solids';
 import { BTN, DOWNED_SPEED_SCALE } from './protocol';
 import type { MoveOptions, MoveState, PlayerInput, Vec3 } from './protocol';
 import { dcos, dexp, dhypot, dsin } from './detmath';
@@ -138,6 +139,12 @@ function surface(island: Island, props: PropColliders | null, x: number, z: numb
   return t > y ? t : y;
 }
 
+/** Lowest underside over the body at or above `fromY`: floors, roofs, container tops. */
+function ceiling(solids: SolidSet, props: PropColliders | null, x: number, z: number, fromY: number): number {
+  const r = PLAYER_RADIUS * 0.9, y = solids.ceilingAt(x, z, r, fromY);
+  return props ? Math.min(y, props.ceilingAt(x, z, r, fromY)) : y;
+}
+
 /**
  * Advance one input. Mutates `s`. Returns HP lost to a hard landing this step.
  * `props`: static world props (trees, rocks, crates); null = buildings and terrain only.
@@ -148,7 +155,7 @@ export function stepMove(
   // Phase 3: aboard the plane the match places the player; in the air drop.ts owns the physics.
   if (s.air === 'plane') return { fallDamage: 0 };
   if (s.air === 'freefall' || s.air === 'parachute') {
-    stepAir(island, s, input);
+    stepAir(island, s, input, props);
     return { fallDamage: 0 };
   }
   const dt = clamp(Number.isFinite(input.dt) ? input.dt : 0, 0, MAX_STEP_DT);
@@ -171,7 +178,10 @@ export function stepMove(
   const wl = dhypot(wx, wz);
   if (wl > 0) { wx /= wl; wz /= wl; }
 
-  s.crouching = !s.swimming && (downed || held(BTN.crouch));
+  const solids = islandSolids(island);
+  // Stay crouched while something overhead leaves no room to stand.
+  const lowRoof = s.crouching && ceiling(solids, props, s.x, s.z, s.y + CROUCH_HEIGHT - 0.05) < s.y + STAND_HEIGHT;
+  s.crouching = !s.swimming && (downed || held(BTN.crouch) || lowRoof);
   s.sprinting = !downed && held(BTN.sprint) && fwd > 0 && !opts.ads && opts.canSprint && !s.crouching;
 
   let speed = s.swimming ? SWIM_SPEED : s.crouching ? CROUCH_SPEED : s.sprinting ? SPRINT_SPEED : WALK_SPEED;
@@ -215,17 +225,11 @@ export function stepMove(
   let nz = s.z + s.vz * dt;
   let ny = s.y + s.vy * dt;
 
-  // Walls: buildings whose roof is out of step reach and that overlap the body vertically.
+  // Walls, doors' edges, furniture: building solids taller than a step that overlap the body vertically.
   const height = s.crouching ? CROUCH_HEIGHT : STAND_HEIGHT;
-  const walls = island.buildings;
   for (let iter = 0; iter < 2; iter++) {
-    for (const b of walls) {
-      const top = b.y + b.h;
-      if (top <= s.y + STEP_HEIGHT || b.y >= s.y + height) continue;
-      if (Math.abs(nx - b.x) > b.w / 2 + PLAYER_RADIUS + 1 || Math.abs(nz - b.z) > b.d / 2 + PLAYER_RADIUS + 1) continue;
-      const p = pushCircleOutOfRect(nx, nz, PLAYER_RADIUS, b.x - b.w / 2, b.z - b.d / 2, b.x + b.w / 2, b.z + b.d / 2);
-      if (p) { nx = p.x; nz = p.z; }
-    }
+    const p = solids.push(nx, nz, PLAYER_RADIUS, s.y + STEP_HEIGHT, s.y + height);
+    nx += p.x; nz += p.z;
     // Props taller than a step: tree trunks, crates, rocks. Slides like the building walls.
     if (props) {
       const push = props.overlapCircle(nx, nz, PLAYER_RADIUS, s.y + STEP_HEIGHT, s.y + height);
@@ -238,7 +242,13 @@ export function stepMove(
   nx = clamp(nx, -lim, lim);
   nz = clamp(nz, -lim, lim);
 
-  // Ground (terrain, bridge decks, roofs within step reach).
+  // Ceilings: a jump stops where the head meets the floor above.
+  if (ny > s.y) {
+    const top = ceiling(solids, props, nx, nz, s.y + height - 0.05) - height;
+    if (ny > top) { ny = Math.max(s.y, top); s.vy = Math.min(s.vy, 0); }
+  }
+
+  // Ground (terrain, bridge decks, floors and roofs within step reach).
   const fromY = Math.max(s.y, ny);
   let ground = surface(island, props, nx, nz, fromY);
   const water = ground < SWIM_FEET + 0.4;
@@ -278,7 +288,7 @@ export function stepMove(
  * needs a roughly level top and standing headroom. Port of Player.tryVault.
  */
 function tryVault(island: Island, props: PropColliders | null, s: MoveState, dx: number, dz: number, airborne: boolean): boolean {
-  const walls = island.buildings;
+  const solids = islandSolids(island);
   const feet = s.y;
   const takeoff = s.takeoffY;
   const maxTop = (airborne ? Math.min(feet, takeoff) : feet) + VAULT_MAX;
@@ -286,12 +296,11 @@ function tryVault(island: Island, props: PropColliders | null, s: MoveState, dx:
   const height = s.crouching ? CROUCH_HEIGHT : STAND_HEIGHT;
   // Highest walkable surface at (x, z) that is no higher than maxTop (terrain always counts).
   const surf = (x: number, z: number) => surface(island, props, x, z, maxTop - STEP_HEIGHT);
-  // A building wall (or prop: tree trunk, big rock) too tall to vault, overlapping the body between the
-  // feet and maxTop + height.
-  const blocked = (x: number, z: number) => walls.some(b =>
-    b.y + b.h > maxTop + 0.01 && b.y < maxTop + height
-    && Math.abs(x - b.x) < b.w / 2 + PLAYER_RADIUS * 0.5 && Math.abs(z - b.z) < b.d / 2 + PLAYER_RADIUS * 0.5)
-    || (props !== null && props.blocksCircle(x, z, PLAYER_RADIUS * 0.5, maxTop + 0.01, maxTop + height));
+  // A building wall (or prop: tree trunk, big rock) too tall to vault, beside the head and shoulders. Floors
+  // and roofs overhead do not count here: the headroom checks below handle them.
+  const bandTop = Math.max(feet + height, maxTop + 0.1);
+  const blocked = (x: number, z: number) => solids.blocks(x, z, PLAYER_RADIUS * 0.5, maxTop + 0.01, bandTop)
+    || (props !== null && props.blocksCircle(x, z, PLAYER_RADIUS * 0.5, maxTop + 0.01, bandTop));
 
   // 1. Find the ledge edge. (Integer step counts so every engine probes the same points.)
   let edgeD = -1, top = 0;
@@ -324,6 +333,7 @@ function tryVault(island: Island, props: PropColliders | null, s: MoveState, dx:
       landD = lastOnTop;
       break;
     }
+    if (solids.blocks(x, z, PLAYER_RADIUS * 0.5, y + STEP_HEIGHT, y + height)) return false; // no headroom
     landY = y;
     lastOnTop = d;
   }
@@ -335,10 +345,7 @@ function tryVault(island: Island, props: PropColliders | null, s: MoveState, dx:
   if (Math.abs(tx) > lim || Math.abs(tz) > lim) return false;
   if (surface(island, props, tx, tz, landY + height - STEP_HEIGHT) > landY + STEP_HEIGHT) return false;
   if (props && props.blocksCircle(tx, tz, PLAYER_RADIUS, landY + STEP_HEIGHT, landY + height)) return false;
-  for (const b of walls) {
-    if (b.y < landY + height && b.y + b.h > landY + STEP_HEIGHT
-      && Math.abs(tx - b.x) < b.w / 2 + PLAYER_RADIUS && Math.abs(tz - b.z) < b.d / 2 + PLAYER_RADIUS) return false;
-  }
+  if (solids.blocks(tx, tz, PLAYER_RADIUS, landY + STEP_HEIGHT, landY + height)) return false;
 
   s.vault = { t: 0, fromX: s.x, fromY: s.y, fromZ: s.z, toX: tx, toY: landY, toZ: tz };
   s.vx = 0; s.vy = 0; s.vz = 0;

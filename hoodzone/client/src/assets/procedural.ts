@@ -477,18 +477,6 @@ function buildConifer(): THREE.Group {
   return b.build('tree');
 }
 
-function buildBroadleaf(): THREE.Group {
-  const b = new PartBuilder();
-  const trunk = flatMaterial(0x6a4a30, 0.95), leaves = flatMaterial(0x4f7f36, 0.9);
-  b.add(cylY(0.16, 3.0, 6, 0.28), trunk, [0, 1.5, 0]);
-  b.add(cylY(0.07, 1.4, 5, 0.1), trunk, [0.4, 3.0, 0], [0, 0, -0.7]);
-  b.add(new THREE.IcosahedronGeometry(1.9, 0), leaves, [0, 4.4, 0]);
-  b.add(new THREE.IcosahedronGeometry(1.3, 0), leaves, [1.1, 3.9, 0.4], [0.5, 0.3, 0]);
-  b.add(new THREE.IcosahedronGeometry(1.2, 0), leaves, [-0.9, 3.8, -0.6], [0.2, 1.1, 0]);
-  b.add(new THREE.IcosahedronGeometry(1.0, 0), leaves, [0.2, 5.6, 0.3], [0.9, 0, 0.3]);
-  return b.build('tree');
-}
-
 function jitter(geo: THREE.BufferGeometry, amount: number, seed: number): THREE.BufferGeometry {
   const g = geo.index ? geo.toNonIndexed() : geo;
   const p = g.getAttribute('position') as THREE.BufferAttribute;
@@ -567,13 +555,6 @@ function buildParachute(): THREE.Group {
 }
 
 // ---------- Public API ----------
-/** Extra variants WorldView can use for visual variety (not part of the AssetKey set). */
-export const proceduralExtras = {
-  conifer: buildConifer,
-  broadleaf: buildBroadleaf,
-  rock: buildRock,
-};
-
 /** Build the procedural model for a key. Callers should cache the result and clone it. */
 export function buildProcedural(key: AssetKey): THREE.Object3D {
   if (key.startsWith('weapon:')) {

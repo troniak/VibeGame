@@ -341,7 +341,8 @@ describe('Match', () => {
 
   it('picks up floor loot and reports it in lootRemoved', () => {
     const m = makeMatch({ players: [human('a', 0), human('b', 1)] });
-    const item = [...m.match.loot.floor.values()].find(f => f.item.kind !== 'weapon')!;
+    const item = [...m.match.loot.floor.values()].find(f => f.item.kind !== 'weapon'
+      && !m.match.island.buildings.some(b => Math.abs(f.x - b.x) < b.w / 2 + 2 && Math.abs(f.z - b.z) < b.d / 2 + 2))!;
     teleport(m.match, 'a', item.x, item.z + 1.2, 0);
     m.step();
     const next = inputs();

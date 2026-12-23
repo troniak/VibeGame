@@ -71,6 +71,8 @@ vi.mock('../client/src/game/loot', async importActual => ({
   },
 }));
 
+vi.mock('../client/src/game/selfShadow', () => ({ SelfShadow: class { update() {} } }));
+vi.mock('../client/src/game/surface', () => ({ floorAt: () => ({ y: 0, surface: 'grass' }) }));
 vi.mock('../client/src/game/colliders', () => ({
   PROP_TREE_COUNT: { low: 800, medium: 1800, high: 3000 },
   buildPropColliders: () => ({ setTreeLimit() {} }),

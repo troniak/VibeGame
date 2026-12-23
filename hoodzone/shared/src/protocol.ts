@@ -32,7 +32,8 @@ export const INTERP_DELAY_MS = 100;
 /** Lag compensation rewinds at most this far (ms). */
 export const MAX_REWIND_MS = 250;
 export const DEFAULT_PORT = 5181;
-export const PROTOCOL_VERSION = 1;
+/** 2: enterable buildings and world props changed island generation, so older clients must reload. */
+export const PROTOCOL_VERSION = 2;
 
 // ---------- Identity ----------
 /** Callsigns: 3–16 chars of letters, digits, space, _ or -. Ids: 16–64 chars [A-Za-z0-9_-]. */

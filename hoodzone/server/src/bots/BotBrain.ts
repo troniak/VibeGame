@@ -35,6 +35,7 @@
  * Uses only BotView data and island queries; does not touch the match.
  */
 import type { Building, Poi } from '../../../shared/src/island';
+import { islandSolids } from '../../../shared/src/solids';
 import { BTN, REVIVE_RANGE, type PlayerInput } from '../../../shared/src/protocol';
 import { createRng } from '../../../shared/src/rng';
 import { HEALTH } from '../../../shared/src/rules';
@@ -44,6 +45,7 @@ import {
   angleDiff, blockedAt, clampToIsland, cornerAround, coverSpot, DEG, gaussian, moveButtons, nearestBuilding, pitchTo, steer,
   turnToward, wrapAngle, yawDir, yawTo,
 } from './geom';
+import { interiorStep, structureAt } from './interior';
 import { lootDesire, upgradeSlot, weaponValue } from './lootValue';
 
 export type BotState = 'dead' | 'downed' | 'plane' | 'skydive' | 'duel' | 'fight' | 'storm' | 'revive' | 'rotate' | 'loot' | 'travel' | 'wander';
@@ -96,7 +98,8 @@ class Bot implements DebuggableBotBrain {
 
   // Navigation
   private poi: Poi | null = null;
-  private wanderGoal: { x: number; z: number; until: number } | null = null;
+  /** `y` set: a spot on some floor of a building. */
+  private wanderGoal: { x: number; y?: number; z: number; until: number } | null = null;
   private visits = 0;
   private visitsWanted = 3;
   private goal: { x: number; z: number } | null = null;
@@ -143,7 +146,7 @@ class Bot implements DebuggableBotBrain {
   private driftPitch = 0;
   private driftUntil = -Infinity;
   private lastHealth = NaN;
-  private lastKnown: { x: number; z: number; t: number } | null = null;
+  private lastKnown: { x: number; y: number; z: number; t: number } | null = null;
   private poiRetryAt = -Infinity;
   private lastHurt = -Infinity;
 
@@ -351,7 +354,8 @@ class Bot implements DebuggableBotBrain {
     // between rotate and loot every tick (opposite headings) and stood still for 15+ s.
     const deeper = this.rotating ? 8 : 0;
     const outsideNext = distNext > storm.nextRadius - margin - deeper;
-    const travel = Math.max(0, distNext - storm.nextRadius + margin) / 6;
+    // Getting out of a building (stairs, doors) takes a while: leave earlier from indoors.
+    const travel = Math.max(0, distNext - storm.nextRadius + margin) / 6 + (structureAt(view.island, m.x, m.z) ? 12 : 0);
     const closingSoon = storm.closing && storm.phaseRemaining < 15 && distNext > storm.nextRadius * (this.rotating ? 0.6 : 0.7);
     const urgent = closingSoon || (outsideNext && (this.urgentRotation || storm.closing || storm.phaseRemaining < travel + 25));
     const rotate = outsideNext || closingSoon;
@@ -400,12 +404,12 @@ class Bot implements DebuggableBotBrain {
     if (downedMate && (!channel || channel.kind === 'revive')) {
       this.state = 'revive';
       const d = Math.hypot(downedMate.x - m.x, downedMate.z - m.z);
-      if (d <= REVIVE_RANGE - 0.6) {
+      if (d <= REVIVE_RANGE - 0.6 && Math.abs(downedMate.y - m.y) < 1.5) {
         this.resetProgress(view);
         this.lookAt(view, downedMate.x, downedMate.y + 0.3, downedMate.z, 720);
         return (buttons & ~(BTN.plate | BTN.medkit)) | BTN.interact;
       }
-      return (buttons & ~(BTN.plate | BTN.medkit)) | this.navigate(view, downedMate.x, downedMate.z, true);
+      return (buttons & ~(BTN.plate | BTN.medkit)) | this.navigate(view, downedMate.x, downedMate.z, true, downedMate.y);
     }
 
     // --- Loot (skipped when the rotation is urgent; only nearby while rotating)
@@ -427,7 +431,7 @@ class Bot implements DebuggableBotBrain {
 
     // --- Approach a visible enemy we can't reach yet, or where one was last seen (a few seconds' memory, so
     // losing sight behind a ridge doesn't flip the bot between chasing and wandering the other way).
-    if (target && target.life === 'alive' && !reacting) this.lastKnown = { x: target.x, z: target.z, t: this.t };
+    if (target && target.life === 'alive' && !reacting) this.lastKnown = { x: target.x, y: target.y, z: target.z, t: this.t };
     const chase = target && target.life === 'alive' && !reacting ? target
       : this.lastKnown && this.t - this.lastKnown.t < 6 ? this.lastKnown : null;
     if (chase && weapon && hasAmmo && !channelling) {
@@ -435,7 +439,7 @@ class Bot implements DebuggableBotBrain {
       if (chase !== target && d < 4) this.lastKnown = null;
       else if (d < 140) {
         this.state = 'travel';
-        return buttons | this.navigate(view, chase.x, chase.z, true);
+        return buttons | this.navigate(view, chase.x, chase.z, true, chase.y);
       }
     }
 
@@ -569,9 +573,16 @@ class Bot implements DebuggableBotBrain {
     // Movement
     const hurt = self.vitals.hp < 50 && self.vitals.hp + self.vitals.armor < 80;
     let moveYaw: number | null = null;
+    const indoors = structureAt(view.island, m.x, m.z, 0.4) !== null;
     if (rotateNow) {
+      const step = indoors ? interiorStep(view.island, m.x, m.y, m.z, view.storm.nextX, undefined, view.storm.nextZ) : null;
+      if (step) {
+        buttons |= moveButtons(this.yaw, yawTo(m.x, m.z, step.at.x, step.at.z));
+        if (this.watchProgress(view, false)) buttons |= BTN.jump;
+        return buttons;
+      }
       moveYaw = yawTo(m.x, m.z, view.storm.nextX, view.storm.nextZ);
-    } else if (hurt && target.life === 'alive') {
+    } else if (hurt && target.life === 'alive' && !indoors) {
       const b = nearestBuilding(view.island, m.x, m.z, 30);
       if (b) {
         const c = coverSpot(b, target.x, target.z);
@@ -605,11 +616,11 @@ class Bot implements DebuggableBotBrain {
     if (side !== 0) {
       const sideYaw = this.yaw + side * Math.PI / 2;
       const sd = yawDir(sideYaw);
-      if (blockedAt(view.island, m.x + sd.x * 1.5, m.z + sd.z * 1.5, m.y, this.edge, true)) { side = -side; this.strafeDir = side; }
+      if (this.fightBlocked(view, m.x + sd.x * 1.5, m.z + sd.z * 1.5)) { side = -side; this.strafeDir = side; }
     }
     if (fwd !== 0) {
       const fd = yawDir(this.yaw + (fwd < 0 ? Math.PI : 0));
-      if (blockedAt(view.island, m.x + fd.x * 1.5, m.z + fd.z * 1.5, m.y, this.edge, true)) fwd = 0;
+      if (this.fightBlocked(view, m.x + fd.x * 1.5, m.z + fd.z * 1.5)) fwd = 0;
     }
     if (fwd > 0) buttons |= BTN.forward;
     if (fwd < 0) buttons |= BTN.back;
@@ -617,6 +628,13 @@ class Bot implements DebuggableBotBrain {
     if (side < 0) buttons |= BTN.left;
     this.watchProgress(view, false);
     return buttons;
+  }
+
+  /** Is a step to (x, z) a bad idea mid-fight: out of bounds, water, a wall, or (upstairs) a drop? */
+  private fightBlocked(view: BotView, x: number, z: number): boolean {
+    const m = view.self.move, island = view.island;
+    if (!island.structures || !structureAt(island, x, z, 0.6)) return blockedAt(island, x, z, m.y, this.edge, true);
+    return islandSolids(island).blocks(x, z, 0.35, m.y + 0.6, m.y + 1.8) || island.surfaceAt(x, z, m.y) < m.y - 1.5;
   }
 
   // ---------------------------------------------------------------- slots
@@ -685,7 +703,7 @@ class Bot implements DebuggableBotBrain {
     if (this.lootTarget) {
       const lt = this.lootTarget;
       const still = lt.kind === 'floor' ? view.loot.some(l => l.id === lt.id) : view.containers.some(c => c.id === lt.id);
-      if (still && this.t - lt.since < 15) return lt;
+      if (still && this.t - lt.since < 20) return lt;
       if (still) this.blacklist.set(lt.key, this.t + 30);
       this.lootTarget = null;
     }
@@ -694,8 +712,9 @@ class Bot implements DebuggableBotBrain {
       if (desire <= 0) return;
       const key = `${kind}:${id}`;
       if (this.blacklist.has(key)) return;
-      const d = Math.hypot(x - m.x, z - m.z);
-      if (d > maxDist || Math.abs(y - m.y) > 4) return;
+      // Other floors count as further away: there are stairs in between.
+      const dy = Math.abs(y - m.y), d = Math.hypot(x - m.x, z - m.z) + (dy > 1.6 ? dy * 2.5 : 0);
+      if (d > maxDist || dy > 12) return;
       if (storm.radius > 0 && Math.hypot(x - storm.x, z - storm.z) > storm.radius) return;
       const score = desire / (1 + d / 12);
       if (score > bestScore) { bestScore = score; best = { key, kind, id, x, y, z, since: this.t, nearSince: null, slot }; }
@@ -724,9 +743,9 @@ class Bot implements DebuggableBotBrain {
   private goLoot(view: BotView, lt: LootTarget): number {
     const m = view.self.move;
     const d = Math.hypot(lt.x - m.x, lt.z - m.z);
-    if (d > 2.0) {
+    if (d > 2.0 || Math.abs(lt.y - m.y) > 1.6) {
       lt.nearSince = null;
-      return this.navigate(view, lt.x, lt.z, d > 12);
+      return this.navigate(view, lt.x, lt.z, d > 12, lt.y);
     }
     // Close: face it and press interact (pressed every other tick so edge-triggered pickups work too).
     if (lt.nearSince === null) lt.nearSince = this.t;
@@ -804,7 +823,7 @@ class Bot implements DebuggableBotBrain {
       return this.navigate(view, poi.x, poi.z, allowSprint);
     }
     this.state = 'wander';
-    if (!this.wanderGoal || this.t > this.wanderGoal.until || Math.hypot(this.wanderGoal.x - m.x, this.wanderGoal.z - m.z) < 2.5) {
+    if (!this.wanderGoal || this.t > this.wanderGoal.until || (Math.hypot(this.wanderGoal.x - m.x, this.wanderGoal.z - m.z) < 2.5 && Math.abs((this.wanderGoal.y ?? m.y) - m.y) < 1.5)) {
       if (this.wanderGoal) this.visits++;
       if (this.visits >= this.visitsWanted) {
         this.wanderGoal = null;
@@ -816,15 +835,21 @@ class Bot implements DebuggableBotBrain {
       }
       this.wanderGoal = this.pickWanderGoal(view, poi);
     }
-    return this.navigate(view, this.wanderGoal.x, this.wanderGoal.z, false);
+    return this.navigate(view, this.wanderGoal.x, this.wanderGoal.z, false, this.wanderGoal.y);
   }
 
-  private pickWanderGoal(view: BotView, poi: Poi): { x: number; z: number; until: number } {
+  private pickWanderGoal(view: BotView, poi: Poi): { x: number; y?: number; z: number; until: number } {
     const island = view.island;
     const near = island.buildings.filter(b => b.poi === poi.id);
     let x: number, z: number;
     if (near.length) {
       const b: Building = near[Math.floor(this.rng() * near.length)];
+      const spots = island.structures?.[island.buildings.indexOf(b)]?.spots;
+      if (spots?.length && this.rng() < 0.45) {
+        // Look around inside, on any floor.
+        const s = spots[Math.floor(this.rng() * spots.length)];
+        return { x: s.x, y: s.y, z: s.z, until: this.t + 30 };
+      }
       const side = Math.floor(this.rng() * 4);
       const along = this.rand(-0.4, 0.4);
       if (side === 0) { x = b.x + along * b.w; z = b.z - b.d / 2 - 2; }
@@ -860,17 +885,29 @@ class Bot implements DebuggableBotBrain {
   }
 
   /** Walk toward (gx, gz): sidestep obstacles, jump/detour when stuck. Sets yaw; returns buttons. */
-  private navigate(view: BotView, gx: number, gz: number, sprint: boolean): number {
+  private navigate(view: BotView, gx: number, gz: number, sprint: boolean, gy?: number): number {
     const m = view.self.move, island = view.island;
     const g = clampToIsland(island, gx, gz, this.edge);
     this.goal = g;
     let tx = g.x, tz = g.z;
+    // Buildings: follow the indoor grid through doors and stairs, or head for the right door first.
+    const step = interiorStep(island, m.x, m.y, m.z, g.x, gy, g.z);
+    if (step?.kind === 'hop') {
+      this.detour = null;
+      const want = yawTo(m.x, m.z, step.at.x, step.at.z);
+      if (Math.hypot(step.at.x - m.x, step.at.z - m.z) < 0.15) { this.resetProgress(view); this.levelPitch(); return 0; }
+      this.yaw = turnToward(this.yaw, want, 600 * DEG * this.dt);
+      this.levelPitch();
+      const jump = this.watchProgress(view, true);
+      return moveButtons(this.yaw, want) | (jump || m.swimming ? BTN.jump : 0);
+    }
+    if (step) { tx = step.at.x; tz = step.at.z; }
     if (this.detour) {
       if (this.t > this.detour.until || Math.hypot(this.detour.x - m.x, this.detour.z - m.z) < 2) this.detour = null;
       else { tx = this.detour.x; tz = this.detour.z; }
     }
     let dist = Math.hypot(tx - m.x, tz - m.z);
-    if (dist < 0.8) { this.resetProgress(view); this.levelPitch(); return 0; }
+    if (dist < 0.8 && !step) { this.resetProgress(view); this.levelPitch(); return 0; }
     if (!this.detour) {
       const c = cornerAround(island, m.x, m.z, tx, tz, m.y, 40, 1.6);
       if (c) { tx = c.x; tz = c.z; dist = Math.hypot(tx - m.x, tz - m.z); }

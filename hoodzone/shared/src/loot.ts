@@ -2,6 +2,9 @@
 import type { Island } from './island';
 import { dcos, dsin } from './detmath';
 import { createRng } from './rng';
+import { islandSolids } from './solids';
+import type { Spot } from './structures';
+import { PROP_SIZE } from './worldProps';
 import { AMMO_BOX, AMMO_NAMES, RARITY_IDS, WEAPONS, WEAPON_IDS, type AmmoType, type RarityId, type WeaponId } from './weapons';
 
 export type LootItem =
@@ -66,30 +69,64 @@ export function generateLoot(island: Island): LootLayout {
   let id = 1;
   const place = (x: number, z: number) => ({ x, z, y: island.surfaceAt(x, z, island.heightAt(x, z) + 0.5) });
 
+  const solids = islandSolids(island);
+  /** Share of floor drops and crates that go inside buildings, over all their floors. */
+  const INDOOR_FLOOR = 0.65, INDOOR_CRATE = 0.4;
+
   for (const poi of island.pois) {
     const table = (`floor${poi.lootTier}`) as 'floor0' | 'floor1' | 'floor2';
     const ring = (min: number) => {
       const a = r() * Math.PI * 2, d = min + Math.sqrt(r()) * (poi.radius * 0.95 - min);
       return { x: poi.x + dcos(a) * d, z: poi.z + dsin(a) * d };
     };
-    const insideBuilding = (x: number, z: number) => island.buildings.some(b => Math.abs(x - b.x) < b.w / 2 + 1 && Math.abs(z - b.z) < b.d / 2 + 1);
+    const insideBuilding = (x: number, z: number) => island.buildings.some(b => Math.abs(x - b.x) < b.w / 2 + 1 && Math.abs(z - b.z) < b.d / 2 + 1)
+      || (island.props ?? []).some(p => { const s = PROP_SIZE[p.kind], m = (s.l + s.d) / 2 + 0.6; return Math.abs(x - p.x) < m && Math.abs(z - p.z) < m; });
     const spot = () => { for (let i = 0; i < 20; i++) { const s = ring(4); if (!insideBuilding(s.x, s.z) && island.isLand(s.x, s.z)) return s; } return null; };
+
+    // Indoor places, dealt out building by building so loot is spread over the POI and up the stairs.
+    const rooms = (island.structures ?? []).filter(st => st.building.poi === poi.id).map(st => {
+      const left = [...st.spots];
+      for (let i = left.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [left[i], left[j]] = [left[j], left[i]]; }
+      return { st, left };
+    });
+    let nextRoom = 0;
+    const indoor = (): (Spot & { cx: number }) | null => {
+      for (let i = 0; i < rooms.length; i++) {
+        const room = rooms[nextRoom++ % rooms.length], at = room.left.pop();
+        if (at) return { ...at, cx: room.st.building.x };
+      }
+      return null;
+    };
+    const drop = (items: LootItem[], at: Spot, dx: number) => items.forEach((item, j) => {
+      const x = at.x + dx * j;
+      const clear = !solids.blocks(x, at.z, 0.2, at.y + 0.1, at.y + 1);
+      floor.push({ id: id++, x: clear ? x : at.x, y: at.y, z: at.z, item });
+    });
 
     const floorCount = 6 + poi.lootTier * 5 + Math.floor(poi.buildings / 2);
     for (let i = 0; i < floorCount; i++) {
-      const s = spot(); if (!s) continue;
+      const room = r() < INDOOR_FLOOR ? indoor() : null;
+      const s = room ?? spot(); if (!s) continue;
       const items = r() < 0.55 ? weaponDrop(table, r) : [supplyDrop(r)];
-      items.forEach((item, j) => floor.push({ id: id++, ...place(s.x + j * 0.8, s.z), item }));
+      if (room) drop(items, room, room.x > room.cx ? -0.7 : 0.7);
+      else items.forEach((item, j) => floor.push({ id: id++, ...place(s.x + j * 0.8, s.z), item }));
+    }
+    // A drop in every walk-through container of the POI.
+    for (const p of island.props ?? []) {
+      if (p.kind !== 'container-open' || Math.abs(p.x - poi.x) > poi.radius || Math.abs(p.z - poi.z) > poi.radius) continue;
+      drop(r() < 0.6 ? weaponDrop(table, r) : [supplyDrop(r)], { x: p.x, y: p.y + 0.12, z: p.z }, 0.7 * Math.abs(dcos(p.yaw)));
     }
     const crateCount = 2 + poi.lootTier * 2;
     for (let i = 0; i < crateCount; i++) {
-      const s = spot(); if (!s) continue;
-      containers.push({ id: id++, kind: 'crate', ...place(s.x, s.z), contents: [...weaponDrop('crate', r), supplyDrop(r), supplyDrop(r)] });
+      const room = r() < INDOOR_CRATE ? indoor() : null;
+      const s = room ?? spot(); if (!s) continue;
+      containers.push({ id: id++, kind: 'crate', ...(room ? { x: room.x, y: room.y, z: room.z } : place(s.x, s.z)), contents: [...weaponDrop('crate', r), supplyDrop(r), supplyDrop(r)] });
     }
     if (poi.kind === 'military') {
       for (let i = 0; i < 2; i++) {
-        const s = spot(); if (!s) continue;
-        containers.push({ id: id++, kind: 'cache', ...place(s.x, s.z), contents: [...weaponDrop('cache', r), { kind: 'plate', amount: 2 }, { kind: 'medkit', amount: 1 }] });
+        const room = indoor();
+        const s = room ?? spot(); if (!s) continue;
+        containers.push({ id: id++, kind: 'cache', ...(room ? { x: room.x, y: room.y, z: room.z } : place(s.x, s.z)), contents: [...weaponDrop('cache', r), { kind: 'plate', amount: 2 }, { kind: 'medkit', amount: 1 }] });
       }
     }
     const targetCount = 2 + poi.lootTier;

@@ -9,6 +9,8 @@ import type { GameSessionApi, GameSessionOptions, HudState, InputApi, Settings, 
 import { buildPropColliders, PROP_TREE_COUNT, type PropColliders } from './colliders';
 import { LootManager } from './loot';
 import { Player } from './player';
+import { SelfShadow } from './selfShadow';
+import { floorAt } from './surface';
 import { type Dummy, TargetManager } from './targets';
 import { Inventory, WeaponSystem, weaponName, type WeaponSlot } from './weapons';
 
@@ -62,6 +64,7 @@ export class GameSession implements GameSessionApi {
   private readonly targets: TargetManager;
   private readonly loot: LootManager;
   private readonly colliders: PropColliders;
+  private readonly shadow: SelfShadow;
   private settings: Settings;
   private kills = 0;
   private prompt: string | null = null;
@@ -95,6 +98,8 @@ export class GameSession implements GameSessionApi {
       scene, camera, island, assets, events: opts.events, inventory: this.inventory, targets: this.targets, settings,
       colliders: this.colliders,
     });
+
+    this.shadow = new SelfShadow(scene, assets);
 
     // Face the island centre at the start.
     this.player.reset(opts.spawn.x, opts.spawn.z, Math.atan2(-opts.spawn.x, opts.spawn.z));
@@ -170,6 +175,11 @@ export class GameSession implements GameSessionApi {
     dt = Math.min(Math.max(dt, 0), MAX_FRAME_DT);
     this.player.applyToCamera(this.opts.camera);
     this.weapons.render(dt, this.player);
+    const p = this.player;
+    this.shadow.update(this.settings.quality === 'low' ? null : {
+      x: p.pos.x, y: p.pos.y, z: p.pos.z, yaw: p.yaw, speed: p.speed, crouching: p.crouching, grounded: p.grounded || p.vaulting,
+      downed: false, weapon: this.inventory.current?.weapon ?? null,
+    }, dt);
   }
 
   private respawn(): void {
@@ -231,6 +241,7 @@ export class GameSession implements GameSessionApi {
     h.x = this.player.pos.x;
     h.z = this.player.pos.z;
     h.yaw = this.player.yaw;
+    h.surface = floorAt(this.opts.island, this.colliders, this.player.pos.x, this.player.pos.y, this.player.pos.z).surface;
     const pings = h.pings;
     pings.length = this.pings.length;
     for (let i = 0; i < this.pings.length; i++) {

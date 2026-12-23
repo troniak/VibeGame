@@ -5,7 +5,10 @@ import type { Inventory as InventoryT, WeaponSystem as WeaponSystemT } from '../
 // ShotEffects draws a glow sprite on a 2D canvas at construction; give it a minimal fake DOM.
 (globalThis as any).document ??= {
   createElement: () => ({
-    getContext: () => ({ createRadialGradient: () => ({ addColorStop() {} }), fillRect() {} }),
+    getContext: () => ({
+      createRadialGradient: () => ({ addColorStop() {} }), createLinearGradient: () => ({ addColorStop() {} }),
+      fillRect() {}, translate() {}, rotate() {}, save() {}, restore() {}, beginPath() {}, moveTo() {}, lineTo() {}, fill() {},
+    }),
   }),
 };
 
