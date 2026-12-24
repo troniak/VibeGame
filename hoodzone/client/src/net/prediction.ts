@@ -6,10 +6,12 @@
  */
 import type { PropColliders } from '../../../shared/src/colliders';
 import type { Island } from '../../../shared/src/island';
-import { createMoveState, stepMove } from '../../../shared/src/movement';
-import type { MoveOptions, MoveState, PlayerInput, SelfSnap, Vec3 } from '../../../shared/src/protocol';
+import { createMoveState, stepMove, PLAYER_RADIUS, STEP_HEIGHT, STAND_HEIGHT, CROUCH_HEIGHT } from '../../../shared/src/movement';
+import { BTN, type MoveOptions, type MoveState, type PlayerInput, type SelfSnap, type Vec3 } from '../../../shared/src/protocol';
+import { islandSolids } from '../../../shared/src/solids';
 
-export const MAX_PENDING_INPUTS = 120;
+/** Preserve several seconds of high-refresh prediction instead of losing history at 500 ms / 240 Hz. */
+export const MAX_PENDING_INPUTS = 1024;
 export const HARD_SNAP_DISTANCE = 3;
 /** Time constant (s) of the visual correction decay. */
 export const CORRECTION_DECAY_SECONDS = 0.1;
@@ -32,6 +34,7 @@ export class Predictor {
   /** Distance of the last reconciliation correction (m), for debugging overlays. */
   lastCorrection = 0;
   private seq = 0;
+  private lastButtons = 0;
   private pending: Pending[] = [];
   private opts: MoveOptions = { ...DEFAULT_MOVE_OPTIONS };
 
@@ -55,8 +58,10 @@ export class Predictor {
    */
   createInput(partial: Omit<PlayerInput, 'seq'>, opts: MoveOptions = this.opts): PlayerInput {
     const input: PlayerInput = { ...partial, seq: ++this.seq };
+    this.lastButtons = input.buttons;
     const o = { ...opts };
     stepMove(this.island, this.state, input, o, this.props);
+    if (this.stoppedOnFoot()) this.renderOffset.x = this.renderOffset.z = 0;
     this.pending.push({ input, opts: o });
     if (this.pending.length > MAX_PENDING_INPUTS) this.pending.splice(0, this.pending.length - MAX_PENDING_INPUTS);
     return input;
@@ -87,6 +92,9 @@ export class Predictor {
     );
     if (dist > HARD_SNAP_DISTANCE) this.clearOffset();
     else { this.renderOffset.x = ox; this.renderOffset.y = oy; this.renderOffset.z = oz; }
+    // Still adopt server truth and replay inputs; only the sideways visual glide
+    // is removed at rest. Never keep feeding old camera motion into the next reply.
+    if (this.stoppedOnFoot()) this.renderOffset.x = this.renderOffset.z = 0;
   }
 
   /** Decays the visual correction; call once per rendered frame. */
@@ -100,13 +108,31 @@ export class Predictor {
 
   /** Where to draw the player (feet): predicted state plus the decaying correction. */
   renderPosition(): Vec3 {
-    return { x: this.state.x + this.renderOffset.x, y: this.state.y + this.renderOffset.y, z: this.state.z + this.renderOffset.z };
+    const s = this.state, o = this.renderOffset;
+    const p = { x: s.x + o.x, y: s.y + o.y, z: s.z + o.z };
+    if (s.grounded && !s.swimming && !s.air && !s.vault && Math.hypot(o.x, o.z) > 1e-4) {
+      const solids = islandSolids(this.island), height = s.crouching ? CROUCH_HEIGHT : STAND_HEIGHT;
+      const steps = Math.max(1, Math.ceil(Math.hypot(o.x, o.z) / .1));
+      for (let i = 1; i <= steps; i++) {
+        const x = s.x + o.x * i / steps, z = s.z + o.z * i / steps;
+        const ground = Math.max(this.island.surfaceAt(x, z, s.y), this.props?.topAt(x, z, s.y + STEP_HEIGHT) ?? -Infinity);
+        if (ground < s.y - .2 || solids.blocks(x, z, PLAYER_RADIUS, s.y + STEP_HEIGHT, s.y + height)
+          || this.props?.blocksCircle(x, z, PLAYER_RADIUS, s.y + STEP_HEIGHT, s.y + height)) {
+          // The authoritative body is clear; drawing it through a wall or beyond
+          // the deck would manufacture another apparent slide or fall.
+          o.x = o.z = 0;
+          return { x: s.x, y: p.y, z: s.z };
+        }
+      }
+    }
+    return p;
   }
 
   /** Hard reset (new match / respawn / spectate): adopt a state and forget pending inputs. */
   reset(move: MoveState, ack = this.lastAck): void {
     copyMoveState(this.state, move);
     this.pending = [];
+    this.lastButtons = 0;
     this.lastAck = ack;
     if (ack > this.seq) this.seq = ack;
     this.clearOffset();
@@ -124,6 +150,13 @@ export class Predictor {
 
   get currentIsland(): Island {
     return this.island;
+  }
+
+  private stoppedOnFoot(): boolean {
+    const b = this.lastButtons, s = this.state;
+    const forward = ((b & BTN.forward) ? 1 : 0) - ((b & BTN.back) ? 1 : 0);
+    const side = ((b & BTN.right) ? 1 : 0) - ((b & BTN.left) ? 1 : 0);
+    return !forward && !side && !(b & BTN.jump) && s.grounded && !s.swimming && !s.air && !s.vault;
   }
 
   /** Drop the visual correction (e.g. when the air phase changes and smoothing would look wrong). */

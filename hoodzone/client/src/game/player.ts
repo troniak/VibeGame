@@ -190,6 +190,7 @@ export class Player {
     const control = this.grounded || this.swimming ? 14 : 2.5;
     this.vel.x = damp(this.vel.x, wx * speed, control, dt);
     this.vel.z = damp(this.vel.z, wz * speed, control, dt);
+    if (dt > 0 && this.grounded && !this.swimming && wl === 0 && !input.down('Space')) this.vel.x = this.vel.z = 0;
 
     // --- Jump / vault ---
     const jump = input.pressed('Space');
