@@ -18,6 +18,9 @@ export async function buildSkywars(){
  const meta=JSON.parse(readFileSync(path.join(root,'upstream.json'),'utf8')),cache=path.join(root,'bedwars-source.html.gz');
  let source;if(existsSync(cache))source=gunzipSync(readFileSync(cache)).toString();else{const r=await fetch(meta.url,{signal:AbortSignal.timeout(30000)});if(!r.ok)throw Error('Cannot fetch Bedwars foundation');source=gameSource(await r.text());}
  if(hash(source)!==meta.sha256)throw Error('The published Bedwars bots changed. Run node skywars/sync-bedwars.mjs, then rebuild and test SkyWars.');
+ // Share the maintained movement transport without changing the pinned bots.
+ const client=readFileSync(path.join(root,'online-client.js'),'utf8');
+ source=source.replace(/\/\/ ONLINE CLIENT BEGIN[\s\S]*?\/\/ ONLINE CLIENT END/,'// ONLINE CLIENT BEGIN\n'+client+'\n// ONLINE CLIENT END');
  const variant=readFileSync(path.join(root,'variant-runtime.js'),'utf8');
  let html=source.replaceAll('Bedwars Recreation','SkyWars').replaceAll("https://bedwars-recreation-sky-lobby.hzhou8.chatgpt.site'","https://vibegame-skygarden-lobby.hzhou8.chatgpt.site/skywars/'");
  html=html.replace(/<script\b[^>]*data-game="bedwars"[^>]*><\/script>\s*/gi,'');

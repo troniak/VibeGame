@@ -47,10 +47,39 @@ function createOnlineMatch(roster,mode){
  refreshTeamPersonalities();chatMessages=[];chatQueue=[];chatSequence=0;engineDummy();feed('Online match started. '+(mode==='easy'?'Easy mode: bots prepare before leaving base.':'Normal mode: every bot can leave base immediately.'));return this;
 }
 const INPUT_KEYS=new Set(['KeyW','KeyA','KeyS','KeyD','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','KeyQ','KeyE','Space','ShiftLeft','ShiftRight','ControlLeft','ControlRight']);
+// A late release may refer to an earlier point on this player's own walk.
+// Accept only recent, grounded footing the server actually visited. No client
+// supplied height, arbitrary teleport, hit cancellation or jump rewind is allowed.
+function rememberHumanFooting(h){
+ const trail=h.motionTrail??=[],previous=trail.at(-1);
+ if(previous&&Math.hypot(previous.x-h.x,previous.y-h.y,previous.z-h.z)<.00001&&previous.ground===h.physics.onGround&&previous.hurt===h.lastHurt&&previous.teleport===(h.teleportSerial||0)&&previous.life===(h.pearlLife||0))trail.pop();
+ trail.push({at:elapsed,x:h.x,y:h.y,z:h.z,ground:h.physics.onGround,vy:h.vy,hurt:h.lastHurt,teleport:h.teleportSerial||0,life:h.pearlLife||0});
+ while(trail.length>64||trail.length&&elapsed-trail[0].at>.75)trail.shift();
+}
+function brakeHuman(h,stop){
+ if(!stop||!Number.isSafeInteger(stop.id)||stop.id<=0||stop.id<=(h.stopAck||0))return;
+ h.stopAck=stop.id;h.stopAccepted=false;
+ const walking=k=>!!(((k.KeyW||k.ArrowUp?1:0)-(k.KeyS||k.ArrowDown?1:0))||((k.KeyD||k.ArrowRight?1:0)-(k.KeyA||k.ArrowLeft?1:0)));
+ const armed=h.brakeArmed;h.brakeArmed=false;
+ if(!armed||walking(h.input.keys)||h.input.keys.Space||h.hp<=0||h.eliminated||h.vy>.1||Math.hypot(h.vx||0,h.vz||0)>.05||![stop.x,stop.y,stop.z].every(Number.isFinite)||Math.hypot(stop.x-h.x,stop.z-h.z)>4.5)return;
+ const trail=h.motionTrail||[];
+ let best=null,error=.19;
+ for(let i=trail.length-1;i>=0;i--){const p=trail[i];
+  if(elapsed-p.at>.75||!p.ground||Math.abs(stop.y-p.y)>.12||p.hurt!==h.lastHurt||p.teleport!==(h.teleportSerial||0)||p.life!==(h.pearlLife||0))continue;
+  // Never rewind across a real jump, respawn, teleport or combat impulse.
+  if(trail.slice(i).some(q=>q.vy>1||q.hurt!==p.hurt||q.teleport!==p.teleport||q.life!==p.life||collides(q.x,q.y,q.z)))continue;
+  const d=Math.hypot(p.x-stop.x,p.z-stop.z);if(d<error){best=p;error=d;}
+ }
+ if(!best||!supported(stop.x,best.y,stop.z)||collides(stop.x,best.y,stop.z))return;
+ Object.assign(h,{x:stop.x,y:best.y,z:stop.z,vx:0,vy:0,vz:0});
+ Object.assign(h.physics,{onGround:true,fallDamageStart:best.y,bridgeFloor:Math.floor(best.y-.01)-1});
+ h.stopAccepted=true;h.motionTrail=[];rememberHumanFooting(h);
+}
+
 function acceptInput(id,raw={},actions=[]){let h=bots.find(b=>b.humanId===id);if(!h)return;
  let number=(v,lo,hi,fallback)=>Number.isFinite(v)?clamp(v,lo,hi):fallback;
  if(raw.inputSeq===undefined||Number.isSafeInteger(raw.inputSeq)&&raw.inputSeq>=0&&raw.inputSeq>=(h.inputSerial||0)){
- h.input={keys:Object.fromEntries(Object.entries(raw.keys||{}).filter(([k,v])=>INPUT_KEYS.has(k)&&v===true)),buttons:{0:raw.buttons?.[0]===true,2:raw.buttons?.[2]===true},yaw:number(raw.yaw,-1e6,1e6,h.input.yaw),pitch:number(raw.pitch,-1.54,1.54,0),selected:Math.floor(number(raw.selected,0,9,0)),bridgeAssist:raw.bridgeAssist!==false,ui:['playing','chat','inventory','shop','chest','pause','death','spectating','gameover'].includes(raw.ui)?raw.ui:'playing'};h.inputAt=elapsed;if(Number.isSafeInteger(raw.inputSeq))h.inputSerial=raw.inputSeq;
+ h.input={keys:Object.fromEntries(Object.entries(raw.keys||{}).filter(([k,v])=>INPUT_KEYS.has(k)&&v===true)),buttons:{0:raw.buttons?.[0]===true,2:raw.buttons?.[2]===true},yaw:number(raw.yaw,-1e6,1e6,h.input.yaw),pitch:number(raw.pitch,-1.54,1.54,0),selected:Math.floor(number(raw.selected,0,9,0)),bridgeAssist:raw.bridgeAssist!==false,ui:['playing','chat','inventory','shop','chest','pause','death','spectating','gameover'].includes(raw.ui)?raw.ui:'playing'};h.inputAt=elapsed;if(Number.isSafeInteger(raw.inputSeq))h.inputSerial=raw.inputSeq;if(((h.input.keys.KeyW||h.input.keys.ArrowUp?1:0)-(h.input.keys.KeyS||h.input.keys.ArrowDown?1:0))||((h.input.keys.KeyD||h.input.keys.ArrowRight?1:0)-(h.input.keys.KeyA||h.input.keys.ArrowLeft?1:0)))h.brakeArmed=true;brakeHuman(h,raw.stop);
  }
  for(let a of actions.slice(0,40)){if(!Number.isSafeInteger(a.id)||a.id<=h.ack||a.id>h.ack+100)continue;h.ack=a.id;if(h.eliminated&&a.type!=='chat'||h.hp<=0&&a.type!=='chat')continue;
   humanContext(h,()=>{
@@ -78,12 +107,13 @@ function stepMatch(dt){
    if(elapsed-h.inputAt>1||h.input.ui!=='playing'){keys={};buttons={};}
    movePlayer(dt);if(h.hp>0){performAttack(dt);if(held()?.id==='bow'&&useHeld())bowCharge=Math.min(1,bowCharge+dt);if(useHeld())useItem();updateChatCoordination();}
   });
+  rememberHumanFooting(h);
  }
  engineDummy();updateGenerators(dt);updateBots(dt);updateProjectiles(dt);updateTeamCoordination();updateBotFriendships();updateChat();
  if(!bedEvent&&elapsed>=EASY.bedTime){bedEvent=true;for(let i=0;i<4;i++)if(teams[i].bedAlive)breakBed(i,'Sudden death');}checkWin();
 }
 function disconnectHuman(id){let h=bots.find(b=>b.humanId===id);if(!h)return;feed(h.name+' left. A bot is taking over their spot.');delete h.humanId;delete h.input;delete h.physics;delete h.talk;delete h.ack;h.brain=newBrain(h.member);h.path=[];h.task=null;h.think=0;h.openingDone=true;if(h.hp>0)h.hp=Math.min(h.hp,EASY.botHealth);refreshTeamPersonalities();}
-function snapshotFor(id,cursor={}){let since=Number.isSafeInteger(cursor.worldVersion)&&cursor.worldVersion>=0&&cursor.worldVersion<=worldRevision?cursor.worldVersion:-1,chatAfter=Number.isSafeInteger(cursor.chatId)&&cursor.chatId>=0?cursor.chatId:-1;let h=bots.find(b=>b.humanId===id);if(!h)return null;return{tick:engineTick,elapsed,bedEvent,winner,ack:h.ack,players:bots.filter(b=>b.humanId).length,teams:teams.map((t,i)=>({name:t.name,color:t.color,x:t.x,z:t.z,bed:t.bed,bed2:t.bed2,bedAlive:t.bedAlive,alive:t.alive,upgrades:t.upgrades})),you:{humanId:h.humanId,teleportSerial:h.teleportSerial||0,team:h.team,x:h.x,y:h.y,z:h.z,vx:h.vx,vy:h.vy,vz:h.vz,hp:h.hp,lastHurt:h.lastHurt,absorb:h.absorb,onGround:h.physics.onGround,respawn:Number.isFinite(h.respawn)?h.respawn:1e9,eliminated:h.eliminated,bag:h.bag,wallet:h.wallet,vault:h.vault,armor:h.gearArmor,kills:h.kills,bedsBroken:h.bedsBroken,message:h.message||''},actors:bots.map(b=>({team:b.team,member:b.member,humanId:b.humanId||null,name:b.humanId?b.name:botName(b),x:b.x,y:b.y,z:b.z,hp:b.hp,respawn:Number.isFinite(b.respawn)?b.respawn:1e9,gearArmor:b.gearArmor,facing:b.facing,jumping:b.humanId?!b.physics.onGround:!!b.jump?.airborne,jumpVY:b.humanId?b.vy||0:b.jump?.vy||0,sprinting:b.sprinting||false,lookOffset:b.lookOffset||0,attack:b.motion?.attack||0,anim:b.anim||0,flash:b.flash||0,sneaking:b.sneaking||false,crouchTime:b.crouchTime||0,personality:b.brain.personality,activity:b.humanId?'Player':b.activity,sword:botSword(b)})),worldVersion:worldRevision,world:[...worldEdits.values()].filter(c=>since<0||c.rev>since),drops:drops.slice(-220).map(d=>({x:d.x,y:d.y,z:d.z,id:d.id,n:d.n,life:d.life})),projectiles:projectiles.map(p=>({kind:p.kind,x:p.x,y:p.y,z:p.z,life:p.life})),explosives:explosives.map(p=>({x:p.x,y:p.y,z:p.z,fuse:p.fuse})),chat:chatMessages.filter(m=>m.id>chatAfter&&(m.system||m.channel==='all'||m.team===h.team))};}
+function snapshotFor(id,cursor={}){let since=Number.isSafeInteger(cursor.worldVersion)&&cursor.worldVersion>=0&&cursor.worldVersion<=worldRevision?cursor.worldVersion:-1,chatAfter=Number.isSafeInteger(cursor.chatId)&&cursor.chatId>=0?cursor.chatId:-1;let h=bots.find(b=>b.humanId===id);if(!h)return null;return{tick:engineTick,elapsed,bedEvent,winner,ack:h.ack,players:bots.filter(b=>b.humanId).length,teams:teams.map((t,i)=>({name:t.name,color:t.color,x:t.x,z:t.z,bed:t.bed,bed2:t.bed2,bedAlive:t.bedAlive,alive:t.alive,upgrades:t.upgrades})),you:{inputSeq:h.inputSerial||0,stopAck:h.stopAck||0,stopAccepted:h.stopAccepted||false,humanId:h.humanId,teleportSerial:h.teleportSerial||0,team:h.team,x:h.x,y:h.y,z:h.z,vx:h.vx,vy:h.vy,vz:h.vz,hp:h.hp,lastHurt:h.lastHurt,absorb:h.absorb,onGround:h.physics.onGround,respawn:Number.isFinite(h.respawn)?h.respawn:1e9,eliminated:h.eliminated,bag:h.bag,wallet:h.wallet,vault:h.vault,armor:h.gearArmor,kills:h.kills,bedsBroken:h.bedsBroken,message:h.message||''},actors:bots.map(b=>({team:b.team,member:b.member,humanId:b.humanId||null,name:b.humanId?b.name:botName(b),x:b.x,y:b.y,z:b.z,hp:b.hp,respawn:Number.isFinite(b.respawn)?b.respawn:1e9,gearArmor:b.gearArmor,facing:b.facing,jumping:b.humanId?!b.physics.onGround:!!b.jump?.airborne,jumpVY:b.humanId?b.vy||0:b.jump?.vy||0,sprinting:b.sprinting||false,lookOffset:b.lookOffset||0,attack:b.motion?.attack||0,anim:b.anim||0,flash:b.flash||0,sneaking:b.sneaking||false,crouchTime:b.crouchTime||0,personality:b.brain.personality,activity:b.humanId?'Player':b.activity,sword:botSword(b)})),worldVersion:worldRevision,world:[...worldEdits.values()].filter(c=>since<0||c.rev>since),drops:drops.slice(-220).map(d=>({x:d.x,y:d.y,z:d.z,id:d.id,n:d.n,life:d.life})),projectiles:projectiles.map(p=>({kind:p.kind,x:p.x,y:p.y,z:p.z,life:p.life})),explosives:explosives.map(p=>({x:p.x,y:p.y,z:p.z,fuse:p.fuse})),chat:chatMessages.filter(m=>m.id>chatAfter&&(m.system||m.channel==='all'||m.team===h.team))};}
 function exportMatch(){return encodeGraph({config:{...EASY},teams,bots,npcs,drops,generators,projectiles,explosives,elapsed,bedEvent,chatMessages,chatQueue,nextAmbientChat,chatSequence,nextAlertChat,winner,engineTick,worldEdits,worldRevision,randomState});}
 function importMatch(encoded){let s=decodeGraph(encoded);Object.assign(EASY,s.config);({teams,bots,npcs,drops,generators,projectiles,explosives,elapsed,bedEvent,chatMessages,chatQueue,nextAmbientChat,chatSequence,nextAlertChat,winner,engineTick,worldEdits,randomState}=s);worldRevision=Number.isSafeInteger(s.worldRevision)?s.worldRevision:0;for(const c of worldEdits.values()){if(!Number.isSafeInteger(c.rev))c.rev=++worldRevision;worldRevision=Math.max(worldRevision,c.rev);}trackingWorld=false;for(let c of worldEdits.values())originalSetBlock(c.x,c.y,c.z,c.id,c);trackingWorld=true;engineDummy();refreshTeamPersonalities();}
 reset();engineDummy();
