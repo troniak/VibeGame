@@ -14,7 +14,7 @@ const SLOTS=Object.keys(ITEMS);
 const HOSTED=Boolean(window.VIBE_HOSTED);
 const online={session:null,connected:false,peers:new Map(),pending:[],nextAction:1,version:-1,busy:false,sharedEdits:{},teleport:null,lastError:0};
 let lastPortalPosition=null,portalCooldown=2;
-let catalog={"schema":1,"slots":[{"number":1,"id":"bedwars","name":"Bedwars Recreation","status":"ready","url":"https://bedwars-recreation-sky-lobby.hzhou8.chatgpt.site","description":"Step through to queue for 4v4v4v4 Bedwars. Every 16 players start a match immediately; after 30 seconds, bots fill empty spots. Private rooms stay together in their own queue. Match end returns you to the game hall."},{"number":2,"id":"hoodzone","name":"HoodZone","status":"ready","url":"https://vibegame-hoodzone.onrender.com","description":"Online battle royale on Kestrel Isle. Create a private HoodZone lobby and share its six-character code with your friend, or join Quick Play. Choose Duos to team up; bots fill the remaining spots."},{"number":3,"id":"skywars","name":"SkyWars","status":"ready","url":"https://vibegame-skygarden-lobby.hzhou8.chatgpt.site/skywars/","description":"Solo free-for-all SkyWars: 16 players, separate islands, loot chests and one life. Last player alive wins. Full groups start immediately; bots fill after 30 seconds. Overflow gets separate matches. Return to the hall at any time."}]};
+let catalog={"schema":1,"slots":[{"number":1,"id":"bedwars","name":"Bedwars Recreation","status":"ready","url":"https://bedwars-recreation-sky-lobby.hzhou8.chatgpt.site","description":"Step through to queue for 4v4v4v4 Bedwars. Every 16 players start a match immediately; after 30 seconds, bots fill empty spots. Private rooms stay together in their own queue. Match end returns you to the game hall."},{"number":2,"id":"hoodzone","name":"HoodZone","status":"ready","url":"https://vibegame-hoodzone.onrender.com","description":"Online battle royale on Kestrel Isle. Create a private HoodZone lobby and share its six-character code with your friend, or join Quick Play. Choose Duos to team up; bots fill the remaining spots."},{"number":3,"id":"skywars","name":"SkyWars","status":"ready","url":"https://vibegame-skygarden-lobby.hzhou8.chatgpt.site/skywars/","description":"Solo free-for-all SkyWars: 16 players, separate islands, loot chests and one life. Last player alive wins. Full groups start immediately; bots fill after 30 seconds. Overflow gets separate matches. Return to the hall at any time."},{"number":4,"id":"pvp","name":"Arena PvP","status":"ready","url":"https://vibegame-skygarden-lobby.hzhou8.chatgpt.site/pvp/","description":"Twenty-player PvP: Singles free-for-all or ten Duos. One life; last player or duo standing wins. Full groups start immediately, bots fill after 30 seconds, and overflow gets separate matches."}]};
 let seed=2379; function rng(){seed=(Math.imul(seed,1664525)+1013904223)|0;return(seed>>>0)/4294967296;}
 function textureAtlas(){let c=document.createElement('canvas');c.width=128;c.height=64;let p=c.getContext('2d');const base=['#8e9094','#84603d','#79ad45','#8b6842','#745436','#c09b60','#dacf93','#302440','#c84451','#427bd1','#59a449','#dac24d','#c73545','#356dd2','#4b9e41','#d4b33e','#e4b541','#d4dce2','#4dc9d3','#29b778','#4d853c','#b78059','#687684','#f1ede0','#d7523f','#b8e5ec','#b68a50','#54351f','#292944'];
 for(let t=0;t<29;t++){let ox=t%8*16,oy=Math.floor(t/8)*16;p.fillStyle=base[t];p.fillRect(ox,oy,16,16);for(let y=0;y<16;y++)for(let x=0;x<16;x++){let n=rng();p.fillStyle=n<.5?'rgba(0,0,0,'+(n*.26)+')':'rgba(255,255,255,'+((n-.5)*.3)+')';p.fillRect(ox+x,oy+y,1,1);}
@@ -299,8 +299,8 @@ window.addEventListener('vibegame-profile',e=>{if(online.session&&e.detail.profi
 function portalURL(game){
  const url=new URL(game.url),local=/^(localhost|127\.0\.0\.1)$/.test(location.hostname),back=new URL(local?location.origin+location.pathname:'https://vibegame-skygarden-lobby.hzhou8.chatgpt.site/');
  back.searchParams.set('room',online.session?.room||'PUBLIC');back.searchParams.set('resume','1');url.searchParams.set('return',back.href);
- if(game.id==='bedwars'||game.id==='skywars'||url.hostname==='bedwars-recreation-sky-lobby.hzhou8.chatgpt.site'){
-  url.searchParams.set('online','1');url.searchParams.set('autojoin','1');url.searchParams.set('room',online.session?.room||'PUBLIC');url.searchParams.set('name',online.session?.name||'Player');
+ if(game.id==='bedwars'||game.id==='skywars'||game.id==='pvp'||url.hostname==='bedwars-recreation-sky-lobby.hzhou8.chatgpt.site'){
+  url.searchParams.set('online','1');if(game.id!=='pvp')url.searchParams.set('autojoin','1');url.searchParams.set('room',online.session?.room||'PUBLIC');url.searchParams.set('name',online.session?.name||'Player');
  }
  return url.href;
 }
@@ -308,6 +308,7 @@ function portalColor(game,number){
  if(game.id==='bedwars')return [1.25,.28,1.9];
  if(game.id==='hoodzone')return [.12,1.45,1.75];
  if(game.id==='skywars')return [1.8,1.05,.16];
+ if(game.id==='pvp')return [1.65,.25,.8];
  return [[1.4,.3,1.8],[.2,1.5,1.1],[1.7,.55,.2],[.3,.8,1.8]][number%4];
 }
 function renderPortals(){
@@ -324,7 +325,7 @@ function renderPortals(){
   panel(0,1.02,width,3.95,.12,color.map(c=>c*pulse));
   if(!active)continue;
   // Ready frames use ordinary lit voxel blocks in a contrasting palette.
-  const frameTile=game.id==='bedwars'?10:game.id==='hoodzone'?8:game.id==='skywars'?9:[10,8,9,11][s.number%4],radius=s.halfWidth+.5;
+  const frameTile=game.id==='bedwars'?10:game.id==='hoodzone'?8:game.id==='skywars'?9:game.id==='pvp'?11:[10,8,9,11][s.number%4],radius=s.halfWidth+.5;
   gl.uniform1f(loc.uGlow,0);
   for(const side of [-1,1])for(let level=1;level<=4;level++)panel(side*radius,level-.025,1.05,1.05,1.05,[1,1,1],0,frameTile);
   for(let lateral=-radius;lateral<=radius;lateral++)panel(lateral,4.975,1.05,1.05,1.05,[1,1,1],0,frameTile);

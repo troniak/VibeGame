@@ -24,6 +24,14 @@
       "status": "ready",
       "url": "https://vibegame-skygarden-lobby.hzhou8.chatgpt.site/skywars/",
       "description": "Solo free-for-all SkyWars: 16 players, separate islands, loot chests and one life. Last player alive wins. Full groups start immediately; bots fill after 30 seconds. Overflow gets separate matches. Return to the hall at any time."
+    },
+    {
+      "number": 4,
+      "id": "pvp",
+      "name": "Arena PvP",
+      "status": "ready",
+      "url": "https://vibegame-skygarden-lobby.hzhou8.chatgpt.site/pvp/",
+      "description": "Twenty-player PvP: Singles free-for-all or ten Duos. One life; last player or duo standing wins. Full groups start immediately, bots fill after 30 seconds, and overflow gets separate matches."
     }
   ]
 }

@@ -68,3 +68,5 @@ nameplates update at 20 Hz, and chest/ring details are camera-culled.
 `tests/motion-collision.cjs`, `tests/skywars-client.cjs` and
 `tests/skywars-latency.cjs` cover bridge edits, collision sweeps, solo spectator
 messages, HUD updates, and real walking/jumping under injected network latency.
+
+The unmodified, hash-verified `foundation.html` is vendored source so classmates can build a clean checkout after the live Bedwars game has advanced. Its hash remains pinned in `upstream.json`; the gzip cache and generated output stay ignored. `sync-bedwars.mjs` refreshes the pinned source and cache together only when deliberately updating that foundation.

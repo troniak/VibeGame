@@ -1,6 +1,6 @@
 // Persistent cross-game profiles. Only authoritative game receipts can add results.
 export const VIBE_PROFILES=(()=>{
- const games=['bedwars','hoodzone','skywars'];
+ const games=['bedwars','hoodzone','skywars','pvp'];
  const origins=['https://vibegame-skygarden-lobby.hzhou8.chatgpt.site','https://bedwars-recreation-sky-lobby.hzhou8.chatgpt.site','https://vibegame-hoodzone.onrender.com'];
  const encoder=new TextEncoder(),random=()=>crypto.randomUUID().replaceAll('-','')+crypto.randomUUID().replaceAll('-','');
  const hex=bytes=>Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');

@@ -121,6 +121,7 @@ export async function liveCatalog(env={}){
 }
 export default {async fetch(request,env){try{
  const url=new URL(request.url);if(url.pathname.startsWith('/api/profile/'))return await VIBE_PROFILES.api(request,env);if(url.pathname.startsWith('/api/'))return await api(request,env);
+ if(url.pathname==='/pvp'||url.pathname.startsWith('/pvp/')){const inner=new URL(request.url);inner.pathname=url.pathname.slice(4)||'/';return await PVP_SERVER.fetch(new Request(inner,request),env);}
  if(url.pathname==='/skywars'||url.pathname.startsWith('/skywars/')){
   const inner=new URL(request.url);inner.pathname=url.pathname.slice(8)||'/';
   return await SKYWARS_SERVER.fetch(new Request(inner,request),env);

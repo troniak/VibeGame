@@ -7,10 +7,12 @@
     "build": "node build.mjs",
     "start": "node server/local.mjs",
     "check": "node --check game.js && node --check world.js && node --check server/worker.js",
-    "test": "node build.mjs && node tests/profiles.mjs && node tests/server.mjs && node tests/skywars-server.mjs && node tests/skywars-bots.mjs && node tests/input-order.mjs && node tests/profiles-browser.cjs && node tests/lobby.cjs && node tests/online.cjs && node tests/performance.cjs && node tests/skywars-browser.cjs && node tests/motion-collision.cjs && node tests/skywars-client.cjs && node tests/skywars-latency.cjs && node tests/lag-stop.mjs && node tests/lag-stop-browser.cjs && node tests/lag-stop-network.cjs",
+    "test": "node build.mjs && node tests/profiles.mjs && node tests/server.mjs && node tests/skywars-server.mjs && node tests/skywars-bots.mjs && node tests/input-order.mjs && node tests/profiles-browser.cjs && node tests/lobby.cjs && node tests/online.cjs && node tests/performance.cjs && node tests/skywars-browser.cjs && node tests/motion-collision.cjs && node tests/skywars-client.cjs && node tests/skywars-latency.cjs && node tests/lag-stop.mjs && node tests/lag-stop-browser.cjs && node tests/lag-stop-network.cjs && node tests/pvp-server.mjs && node tests/pvp-browser.cjs",
     "test:skywars": "node build.mjs && node tests/skywars-server.mjs && node tests/skywars-bots.mjs && node tests/input-order.mjs && node tests/lag-stop.mjs",
     "test:browser:skywars": "node tests/skywars-browser.cjs && node tests/motion-collision.cjs && node tests/skywars-client.cjs && node tests/skywars-latency.cjs && node tests/lag-stop-browser.cjs && node tests/lag-stop-network.cjs",
-    "test:profiles": "node build.mjs && node tests/profiles.mjs && node tests/profiles-browser.cjs"
+    "test:profiles": "node build.mjs && node tests/profiles.mjs && node tests/profiles-browser.cjs",
+    "test:pvp": "node build.mjs && node tests/pvp-server.mjs",
+    "test:browser:pvp": "node tests/pvp-browser.cjs"
   },
   "devDependencies": {
     "playwright": "1.65.2"

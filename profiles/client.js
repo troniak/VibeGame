@@ -1,13 +1,13 @@
 (()=>{
  'use strict';
- const script=document.currentScript,game=script?.dataset.game||(location.pathname.startsWith('/skywars')?'skywars':location.hostname.startsWith('bedwars-')?'bedwars':location.hostname.startsWith('vibegame-hoodzone')?'hoodzone':'hall');
+ const script=document.currentScript,game=script?.dataset.game||(location.pathname.startsWith('/pvp')?'pvp':location.pathname.startsWith('/skywars')?'skywars':location.hostname.startsWith('bedwars-')?'bedwars':location.hostname.startsWith('vibegame-hoodzone')?'hoodzone':'hall');
  const HUB=script?.dataset.hub||window.VIBE_PROFILE_HUB||(/^(localhost|127\.0\.0\.1)$/.test(location.hostname)?location.origin:'https://vibegame-skygarden-lobby.hzhou8.chatgpt.site'),rawFetch=window.fetch.bind(window),key='vibegame.profile.key',pendingKey='vibegame.profile.receipts';
  let token='',profile=null,popup=null,gameSession=null,pending=[],busy=false,storageOK=true;
  try{token=localStorage.getItem(key)||'';pending=JSON.parse(localStorage.getItem(pendingKey)||'[]');if(!Array.isArray(pending))pending=[];}catch{storageOK=false;}
  function save(){try{localStorage.setItem(key,token);localStorage.setItem(pendingKey,JSON.stringify(pending));storageOK=true;}catch{storageOK=false;}}
  async function api(path,body={},auth=token){const r=await rawFetch(HUB+'/api/profile/'+path,{method:'POST',headers:{'Content-Type':'application/json',...(auth?{Authorization:'Bearer '+auth}:{})},body:JSON.stringify(body)});const d=await r.json();if(!r.ok)throw Object.assign(Error(d.error||'Profile unavailable'),{status:r.status});return d;}
  function notify(){window.dispatchEvent(new CustomEvent('vibegame-profile',{detail:{profile,linked:!!token,storageOK}}));updateButton();}
- async function adopt(d){token=d.token||token;profile=d.profile;save();notify();if(gameSession&&game!=='hoodzone')await rawFetch(game==='hall'?'/api/profile-name':game==='skywars'?'/skywars/api/profile':'/api/profile',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+gameSession},body:JSON.stringify({profileToken:token})}).catch(()=>{});void flush();return profile;}
+ async function adopt(d){token=d.token||token;profile=d.profile;save();notify();if(gameSession&&game!=='hoodzone')await rawFetch(game==='hall'?'/api/profile-name':game==='skywars'?'/skywars/api/profile':game==='pvp'?'/pvp/api/profile':'/api/profile',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+gameSession},body:JSON.stringify({profileToken:token})}).catch(()=>{});void flush();return profile;}
  async function ensure(){if(token){try{return await adopt(await api('get'));}catch(e){if(e.status!==401)throw e;token='';save();}}if(game!=='hall'&&!location.pathname.startsWith('/profile'))return null;return adopt(await api('create',{}));}
  async function redeem(ticket){return adopt(await api('redeem',{game,ticket},''));}
  async function flush(){if(busy||!pending.length)return;busy=true;try{while(pending.length){await api('claim',{receipt:pending[0]},'');pending.shift();save();}}catch{/* Keep receipts on this device and retry after reconnect/reload. */}finally{busy=false;}}

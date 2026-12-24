@@ -12,11 +12,12 @@ export async function syncBedwars(){
  const meta=JSON.parse(readFileSync(path.join(root,'upstream.json'),'utf8'));
  const response=await fetch(meta.url,{cache:'no-store',signal:AbortSignal.timeout(30000)});if(!response.ok)throw Error('Bedwars source is unavailable: '+response.status);
  const html=gameSource(await response.text());if(!html.includes('function updateBots(')||!html.includes('// ONLINE CLIENT BEGIN'))throw Error('Unexpected Bedwars source');
- writeFileSync(path.join(root,'bedwars-source.html.gz'),gzipSync(html));meta.sha256=hash(html);writeFileSync(path.join(root,'upstream.json'),JSON.stringify(meta,null,2)+'\n');return html;
+ writeFileSync(path.join(root,'bedwars-source.html.gz'),gzipSync(html));writeFileSync(path.join(root,'foundation.html'),html);meta.sha256=hash(html);writeFileSync(path.join(root,'upstream.json'),JSON.stringify(meta,null,2)+'\n');return html;
 }
 export async function buildSkywars(){
  const meta=JSON.parse(readFileSync(path.join(root,'upstream.json'),'utf8')),cache=path.join(root,'bedwars-source.html.gz');
- let source;if(existsSync(cache))source=gunzipSync(readFileSync(cache)).toString();else{const r=await fetch(meta.url,{signal:AbortSignal.timeout(30000)});if(!r.ok)throw Error('Cannot fetch Bedwars foundation');source=gameSource(await r.text());}
+ const pinned=path.join(root,'foundation.html');
+ let source;if(existsSync(pinned))source=readFileSync(pinned,'utf8');else if(existsSync(cache))source=gunzipSync(readFileSync(cache)).toString();else{const r=await fetch(meta.url,{signal:AbortSignal.timeout(30000)});if(!r.ok)throw Error('Cannot fetch Bedwars foundation');source=gameSource(await r.text());}
  if(hash(source)!==meta.sha256)throw Error('The published Bedwars bots changed. Run node skywars/sync-bedwars.mjs, then rebuild and test SkyWars.');
  // Share the maintained movement transport without changing the pinned bots.
  const client=readFileSync(path.join(root,'online-client.js'),'utf8');
