@@ -361,6 +361,7 @@ export class GameServer {
         return;
       case 'setCallsign': {
         if (this.inMatch(conn)) return;
+        if(conn.profileId){conn.send({t:'callsign',name:conn.name});return;}
         const taken = new Set([...this.players.values()].filter(other => other !== conn).map(other => other.name));
         conn.name = uniqueName(msg.name, taken);
         this.lobbies.rename(id, conn.name);
@@ -373,7 +374,8 @@ export class GameServer {
           const live=conn.matchId?this.matches.get(conn.matchId):null;
           if(profile&&(!live||!conn.profileId||conn.profileId===profile.id)){
             conn.profileId=profile.id;
-            if(live&&!live.endedAt)live.profiles.set(conn.id,{profileId:profile.id});
+            if(!this.inMatch(conn)){const taken=new Set([...this.players.values()].filter(other=>other!==conn).map(other=>other.name));conn.name=uniqueName(profile.username,taken);this.lobbies.rename(conn.id,conn.name);conn.send({t:'callsign',name:conn.name});}
+            if(live&&!live.endedAt)live.profiles.set(conn.id,{...live.profiles.get(conn.id),profileId:profile.id});
             conn.send({t:'profileStatus',linked:true});
           }else conn.send({t:'profileStatus',linked:false});
         });

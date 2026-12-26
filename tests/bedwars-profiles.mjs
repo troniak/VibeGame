@@ -21,6 +21,7 @@ const call=async(path,body={},session)=>(await api(new Request('https://game.tes
 try{
  const a=await hubCall('create',{username:'Bed Alice'}),b=await hubCall('create',{username:'Bed Bob'});
  const alice=await call('join',{room:'PRF234',name:'Alice',profileToken:a.token}),bob=await call('join',{room:'PRF234',name:'Bob'});
+ assert.equal(alice.session.name,'Bed Alice');
  await call('profile',{profileToken:b.token},bob.session);
  await call('team',{team:0},alice.session);await call('team',{team:1},bob.session);
  now+=15000;await call('lobby',{},alice.session);await call('lobby',{},bob.session);now+=15001;

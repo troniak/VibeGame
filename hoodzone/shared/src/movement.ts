@@ -202,6 +202,9 @@ export function stepMove(
   const control = s.grounded || s.swimming ? GROUND_CONTROL : AIR_CONTROL;
   s.vx = damp(s.vx, wx * speed, control, dt);
   s.vz = damp(s.vz, wz * speed, control, dt);
+  // A released ground walk must not coast over a ledge while packets catch up.
+  // Jump takeoff, airborne steering, water and vault momentum keep their rules.
+  if (dt > 0 && s.grounded && !s.swimming && wl === 0 && !held(BTN.jump)) s.vx = s.vz = 0;
 
   // --- Jump / vault ---
   const jump = !downed && held(BTN.jump);

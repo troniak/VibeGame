@@ -12,16 +12,32 @@ export async function syncBedwars(){
  const meta=JSON.parse(readFileSync(path.join(root,'upstream.json'),'utf8'));
  const response=await fetch(meta.url,{cache:'no-store',signal:AbortSignal.timeout(30000)});if(!response.ok)throw Error('Bedwars source is unavailable: '+response.status);
  const html=gameSource(await response.text());if(!html.includes('function updateBots(')||!html.includes('// ONLINE CLIENT BEGIN'))throw Error('Unexpected Bedwars source');
- writeFileSync(path.join(root,'bedwars-source.html.gz'),gzipSync(html));meta.sha256=hash(html);writeFileSync(path.join(root,'upstream.json'),JSON.stringify(meta,null,2)+'\n');return html;
+ writeFileSync(path.join(root,'bedwars-source.html.gz'),gzipSync(html));writeFileSync(path.join(root,'foundation.html'),html);meta.sha256=hash(html);writeFileSync(path.join(root,'upstream.json'),JSON.stringify(meta,null,2)+'\n');return html;
 }
 export async function buildSkywars(){
  const meta=JSON.parse(readFileSync(path.join(root,'upstream.json'),'utf8')),cache=path.join(root,'bedwars-source.html.gz');
- let source;if(existsSync(cache))source=gunzipSync(readFileSync(cache)).toString();else{const r=await fetch(meta.url,{signal:AbortSignal.timeout(30000)});if(!r.ok)throw Error('Cannot fetch Bedwars foundation');source=gameSource(await r.text());}
+ const pinned=path.join(root,'foundation.html');
+ let source;if(existsSync(pinned))source=readFileSync(pinned,'utf8');else if(existsSync(cache))source=gunzipSync(readFileSync(cache)).toString();else{const r=await fetch(meta.url,{signal:AbortSignal.timeout(30000)});if(!r.ok)throw Error('Cannot fetch Bedwars foundation');source=gameSource(await r.text());}
  if(hash(source)!==meta.sha256)throw Error('The published Bedwars bots changed. Run node skywars/sync-bedwars.mjs, then rebuild and test SkyWars.');
+ // Share the maintained movement transport without changing the pinned bots.
+ const client=readFileSync(path.join(root,'online-client.js'),'utf8');
+ source=source.replace(/\/\/ ONLINE CLIENT BEGIN[\s\S]*?\/\/ ONLINE CLIENT END/,'// ONLINE CLIENT BEGIN\n'+client+'\n// ONLINE CLIENT END');
  const variant=readFileSync(path.join(root,'variant-runtime.js'),'utf8');
  let html=source.replaceAll('Bedwars Recreation','SkyWars').replaceAll("https://bedwars-recreation-sky-lobby.hzhou8.chatgpt.site'","https://vibegame-skygarden-lobby.hzhou8.chatgpt.site/skywars/'");
  html=html.replace(/<script\b[^>]*data-game="bedwars"[^>]*><\/script>\s*/gi,'');
  html=html.replaceAll("'/api/","'/skywars/api/");
+ // Solo messages and a single cached scoreboard, rather than a hidden 16-team HUD.
+ html=html.replace("'SPECTATING '+TEAM[h.team].name.toUpperCase()+' · Your team can still win'","'SPECTATING · You are eliminated · Last player standing wins'");
+ html=html.replace("TEAM[s.winner].name.toUpperCase()+' TEAM WINS'","TEAM[s.winner].name.toUpperCase()+' WINS'");
+ html=html.replace("announce(TEAM[player.team].name.toUpperCase()+' TEAM\\n'+(r.match.mode==='easy'?'Easy · 3-minute build phase':'Normal · all teams active'))","announce('SOLO SKYWARS\\nLast player standing wins')");
+ html=html.replace("'Invite link copied. Friends can choose your team in the lobby.'","'Invite link copied. Friends join the same solo match as opponents.'").replace("'Share this page’s address. Pick the same mode and team to join together.'","'Share this page’s address to join the same solo queue.'");
+ html=html.replace("if(h.hp<=0&&!s.winner)","if(h.hp<=0&&(s.winner===null||s.winner===undefined))");
+ html=html.replace("playerEliminated?bots.find(b=>b.team===myTeam()&&b.hp>0&&b.respawn<=0)","playerEliminated?bots.find(b=>b.hp>0&&b.respawn<=0)");
+ html=html.replace(/^ hudHTML\('scoreboard',.*$/m," hudHTML('scoreboard',skyScoreboard());");
+ html=html.replace('const planes=viewPlanes(vp);','const planes=viewPlanes(vp);skyViewPlanes=planes;');
+ html=html.replace("let labels=[];function nameplate", "if(performance.now()-skyLabelAt>=50){skyLabelAt=performance.now();let labels=[];function nameplate");
+ html=html.replace("$('entityLabels').innerHTML=labels.join('');", "$('entityLabels').innerHTML=labels.join('');}");
+
  html=html.replaceAll('for(let team=0;team<4;team++)','for(let team=0;team<TEAM.length;team++)');
  html=html.replace('function canLeaveToHall(){','function canLeaveToHall(){return true;');
  html=html.replace("let spawn=basePoint(row.team,(b.member-1.5)*1.5,4)","let spawn=basePoint(row.team,0,0)");

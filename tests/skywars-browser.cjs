@@ -19,8 +19,8 @@ const hallHook=`globalThis.__skyHall={get(){return{room:online.session?.room,col
  try{
   browser=await chromium.launch({headless:true,...(process.env.CHROME_PATH?{executablePath:process.env.CHROME_PATH}:{}),args:['--enable-webgl','--use-angle=swiftshader','--enable-unsafe-swiftshader']});
   const errors=[];const newPage=async()=>{const context=await browser.newContext({viewport:{width:1150,height:800}});const p=await context.newPage();p.on('pageerror',e=>errors.push(e.message));return p;};
-  const a=await newPage();await a.goto(origin);await a.click('#play');await a.fill('#join-name','Sky Alice');await a.click('#join-create');await a.waitForFunction(()=>__skyHall.get().room);
-  const room=await a.evaluate(()=>__skyHall.get().room);const b=await newPage();await b.goto(origin+'/?room='+room);await b.click('#play');await b.fill('#join-name','Sky Bob');await b.click('#join-existing');await b.waitForFunction(()=>__skyHall.get().room);
+  const a=await newPage();await a.goto(origin);await a.click('#play');await a.evaluate(async()=>{await VibeProfile.ready;await VibeProfile.rename('Sky Alice');});await a.click('#join-create');await a.waitForFunction(()=>__skyHall.get().room);
+  const room=await a.evaluate(()=>__skyHall.get().room);const b=await newPage();await b.goto(origin+'/?room='+room);await b.click('#play');await b.evaluate(async()=>{await VibeProfile.ready;await VibeProfile.rename('Sky Bob');});await b.click('#join-existing');await b.waitForFunction(()=>__skyHall.get().room);
   await a.evaluate(()=>__skyHall.prepare());
   const colors=await a.evaluate(()=>__skyHall.get().colors);assert(colors.every(c=>c.ready==='ready'&&Math.max(...c.color)-Math.min(...c.color)>.5),'all three online portals use energetic color palettes');
   fs.mkdirSync(path.join(root,'test-results'),{recursive:true});await a.screenshot({path:path.join(root,'test-results/skywars-portal.png')});

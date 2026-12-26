@@ -8,3 +8,5 @@ AGENTS.md
 .claude/worktrees/
 skywars/generated/
 skywars/bedwars-source.html.gz
+
+pvp/generated/
