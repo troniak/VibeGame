@@ -173,10 +173,10 @@ describe('gulag HUD and cues', () => {
 describe('self cues', () => {
   const base = (): SelfSnap => ({
     ack: 0, move: createMoveState(island, 0, 0),
-    vitals: { hp: 80, armor: 0, plates: 2, medkits: 1, life: 'alive', downedHp: 100, channel: null, revivedBy: null },
+    vitals: { hp: 80, armor: 0, plates: 2, medkits: 1, life: 'alive', downedHp: 100, channel: null, revivedBy: null, selfReviveUsed: false },
     slots: [{ weapon: 'pocket', rarity: 'worn', ammoInMag: 5 }, null], active: 0,
     ammo: { light: 45, medium: 0, heavy: 0, shells: 0, longshot: 0 },
-    reload: null, kills: 0, spectating: null, zone: 'island', gulag: null, damageDealt: 0,
+    reload: null, kills: 0, spectator: false, spectating: null, placed: null, zone: 'island', gulag: null, damageDealt: 0,
   });
 
   it('detects reload start, plate, medkit and pickups', () => {

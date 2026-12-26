@@ -133,10 +133,13 @@ export interface HudState {
   // ---- Phase 2 (online matches only; undefined in practice mode) ----
   /** Current safe zone and where it is heading, in world metres. */
   storm?: { x: number; z: number; radius: number; nextX: number; nextZ: number; nextRadius: number; closing: boolean; phaseRemaining: number; circle: number; inStorm: boolean };
-  /** Downed (Duos DBNO): bleed-out 0–1 remaining, and revive progress 0–1 if a teammate is reviving. */
-  downed?: { bleed: number; revive: number | null } | null;
-  /** Name of the teammate being spectated after elimination. */
-  spectating?: string | null;
+  /** Bleeding out: 0–1 remaining, revive progress 0–1 if a teammate is reviving, and what can still save you. */
+  downed?: { bleed: number; revive: number | null; hint: string } | null;
+  /** Eliminated: whose view is followed (null: flying the free camera), and whether [R] opens the results. */
+  spectating?: {
+    target: { name: string; kind: 'teammate' | 'bot' | 'player'; hp: number | null; armor: number | null; downed: boolean } | null;
+    results: boolean;
+  } | null;
   /** Newest first, at most ~5 lines, e.g. "Hawk ⟶ Moss (Ranger)". */
   killFeed?: string[];
   /** Teammates for the squad panel (Duos). */

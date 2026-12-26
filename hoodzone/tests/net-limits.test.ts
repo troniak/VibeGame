@@ -10,6 +10,8 @@ import {
 } from '../shared/src/protocol';
 
 class FakeMatch implements MatchApi {
+  spectate(): void {}
+  moveSpectator(): void {}
   readonly id: string;
   tick = 0;
   finished = false;

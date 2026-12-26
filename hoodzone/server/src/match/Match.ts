@@ -1,6 +1,6 @@
 /**
  * The authoritative HoodZone match on Kestrel Isle: a fixed 30 Hz tick that turns queued human inputs and
- * bot decisions into movement, lag-compensated combat, survival (plates, medkits, Duos DBNO and revives),
+ * bot decisions into movement, lag-compensated combat, survival (plates, medkits, bleeding out and revives),
  * the storm and loot, then builds one snapshot per human. Deterministic for the same seed and inputs.
  *
  * Phase 3:
@@ -20,7 +20,7 @@ import {
   BTN, DOWNED_SPEED_SCALE, REVIVE_RANGE, TICK_RATE, TICK_SECONDS,
   type Arsenal, type DamageKind, type EntitySnap, type GulagSelf, type GulagState, type Hitbox, type LobbyConfig,
   type MatchEvent, type MatchResult, type MatchStart, type MoveOptions, type MoveState, type PlaneRoute, type PlayerInput,
-  type Snapshot, type StormPlan, type StormView, type Vec3, type Vitals, type Zone,
+  type Snapshot, type SpectateView, type StormPlan, type StormView, type Vec3, type Vitals, type Zone,
 } from '../../../shared/src/protocol';
 import { createMoveState, eyePosition, stepMove } from '../../../shared/src/movement';
 import { buildPropColliders, type PropColliders } from '../../../shared/src/colliders';
@@ -31,7 +31,7 @@ import {
 import { BLOOM_MAX, createArsenal, deathDrops, pickUp, reloadProgress, tickArsenal } from '../../../shared/src/arsenal';
 import { inStorm, planStorm, stormAt } from '../../../shared/src/storm';
 import {
-  cancelChannel, createVitals, eliminate, hit, revive, startChannel, stormTick, tickChannel, tickDowned,
+  cancelChannel, createVitals, eliminate, hit, resolveSelfRevive, revive, startChannel, stormTick, tickChannel, tickDowned,
 } from '../../../shared/src/survival';
 import { createPlaneMove, createRedeployMove, eject, planPlaneRoute, planeAt } from '../../../shared/src/drop';
 import {
@@ -58,6 +58,8 @@ const AIR_IDLE_TICKS = Math.ceil(0.25 * TICK_RATE);
 /** Input time per tick (s) above which a batch counts as a delayed backlog (repays airIdleDebt). */
 const AIR_LIVE_BATCH = 1.5 * TICK_SECONDS;
 const VIEW_RADIUS = 400;
+/** Free spectator cameras may fly this far (m) past the island edge. */
+const SPECTATOR_MARGIN = 100;
 const BOT_SIGHT = 150;
 const BOT_LOOT_RADIUS = 60;
 const REACH = 2.5;
@@ -146,8 +148,9 @@ export interface MatchPlayer {
   disconnectedTick: number;
   downedBy: string | null;
   downedWeapon: WeaponId | null;
-  downedCause: 'weapon' | 'storm' | 'fall' | null;
   out: boolean;
+  /** Spectator camera once eliminated for good: the followed player (null = flying freely) and where it is. */
+  spec: { target: string | null; x: number; z: number } | null;
   events: MatchEvent[];
 }
 
@@ -282,7 +285,7 @@ export class Match implements MatchApi {
       zone: 'island', space: ISLAND_SPACE, temp: false, gulagUsed: false, gulag: null,
       damageDealt: 0, eliminatedAt: null,
       queue: [], lastQueued: -1, budget: MAX_INPUT_BUDGET / 2, lastInputTick: 0, airIdleDebt: 0, prevButtons: 0, fired: false, disconnectedTick: 0,
-      downedBy: null, downedWeapon: null, downedCause: null, out: false, events: [],
+      downedBy: null, downedWeapon: null, out: false, spec: null, events: [],
     };
   }
 
@@ -430,7 +433,7 @@ export class Match implements MatchApi {
         if (p.vitals.life !== 'alive' || p.space !== ISLAND_SPACE || p.move.air === 'plane') continue;
         if (!inStorm(this.storm, p.move.x, p.move.z)) continue;
         const kind = stormTick(p.vitals, dps, TICK_SECONDS, this.canBeDowned(p));
-        if (kind === 'down') this.onDowned(p, null, null, 'storm');
+        if (kind === 'down') this.onDowned(p, null, null);
         else if (kind === 'kill') this.eliminatePlayer(p, 'storm', null, null);
       }
     }
@@ -441,7 +444,7 @@ export class Match implements MatchApi {
       if (v.life === 'downed') {
         if (v.revivedBy) {
           const r = this.byId.get(v.revivedBy);
-          if (!r || r.vitals.life !== 'alive' || r.vitals.channel?.kind !== 'revive' || r.vitals.channel.targetId !== p.id) v.revivedBy = null;
+          if (!r || r.vitals.life !== 'alive' || r.vitals.channel?.targetId !== p.id) v.revivedBy = null;
         }
         if (tickDowned(v, TICK_SECONDS)) this.eliminatePlayer(p, 'bleed', p.downedBy, p.downedWeapon);
       }
@@ -462,6 +465,7 @@ export class Match implements MatchApi {
     const planeT = time <= this.plane.duration ? time : null;
     const snapshots: MatchOutput['snapshots'] = [];
     for (const h of this.humans) {
+      this.updateSpectator(h);
       snapshots.push({ playerId: h.id, snap: this.snapshotFor(h, t, now, alive, teamsAlive, planeT) });
       h.events = [];
     }
@@ -530,33 +534,37 @@ export class Match implements MatchApi {
     // --- Channels (alive only) ---
     if (!downed) {
       const ch = v.channel;
-      if (ch && ch.kind === 'revive') {
-        const target = ch.targetId ? this.byId.get(ch.targetId) : undefined;
-        if (!held(BTN.interact) || !target || target.vitals.life !== 'downed' || this.dist2(p, target) > REVIVE_RANGE * REVIVE_RANGE) {
+      if (ch?.targetId) {
+        // Bare hands: interact stays held. A medkit runs on its own, like using one on yourself.
+        const target = this.byId.get(ch.targetId);
+        if ((ch.kind === 'revive' && !held(BTN.interact)) || !target || target.vitals.life !== 'downed' || this.dist2(p, target) > REVIVE_RANGE * REVIVE_RANGE) {
           this.cancelChannelOf(p);
         }
       }
       if (held(BTN.interact) && !v.channel) {
         const target = this.reviveTarget(p);
         if (target) {
-          if (startChannel(v, 'revive', target.id) === null) target.vitals.revivedBy = p.id;
+          this.startRevive(p, target, 'revive');
         } else if (pressed(BTN.interact)) {
           this.interact(p);
         }
-      } else if (pressed(BTN.interact) && v.channel?.kind !== 'revive') {
+      } else if (pressed(BTN.interact) && !v.channel?.targetId) {
         this.interact(p);
       }
       if (held(BTN.plate) && !v.channel) {
         const reason = startChannel(v, 'plate');
         if (reason && pressed(BTN.plate)) this.toast(p, reason);
       }
-      if (pressed(BTN.medkit) && v.channel?.kind !== 'medkit' && v.channel?.kind !== 'revive') {
-        // Only a medkit that can actually start replaces a running plate channel.
-        const reason = v.medkits <= 0 ? 'No medkits' : v.hp >= HEALTH.maxHp ? 'Health is full' : null;
+      if (pressed(BTN.medkit) && v.channel?.kind !== 'medkit' && v.channel?.kind !== 'medkit-revive') {
+        // A downed teammate in reach comes first (also mid bare-hands revive).
+        const mate = v.channel?.targetId ? this.byId.get(v.channel.targetId) : this.reviveTarget(p);
+        // Only a medkit that can actually start replaces a running channel.
+        const reason = v.medkits <= 0 ? 'No medkits' : !mate && v.hp >= HEALTH.maxHp ? 'Health is full' : null;
         if (reason) this.toast(p, reason);
         else {
-          if (v.channel) cancelChannel(v);
-          startChannel(v, 'medkit');
+          if (v.channel) this.cancelChannelOf(p);
+          if (mate) this.startRevive(p, mate, 'medkit-revive');
+          else startChannel(v, 'medkit');
         }
       }
       // Plates and medkits put the weapon down: starting one stops a reload (Phase 1 beginChannel).
@@ -564,14 +572,23 @@ export class Match implements MatchApi {
       if (v.channel) {
         const ch2 = v.channel;
         const done = tickChannel(v, input.dt);
-        if (done === 'revive' && ch2.targetId) {
+        if (ch2.targetId && (done === 'revive' || done === 'medkit-revive')) {
           const target = this.byId.get(ch2.targetId);
           if (target && target.vitals.life === 'downed') {
-            revive(target.vitals);
-            target.downedBy = null; target.downedWeapon = null; target.downedCause = null;
-            this.broadcast({ type: 'revive', reviver: p.id, target: target.id });
+            revive(target.vitals, done === 'medkit-revive' ? HEALTH.maxHp : undefined);
+            this.onRevived(target, p.id);
           }
         }
+      }
+    } else {
+      // --- Bleeding out: one try at a medkit on yourself. Crawling and the bleed-out go on meanwhile. ---
+      if (pressed(BTN.medkit) && !v.channel && !v.revivedBy) {
+        const reason = startChannel(v, 'self-revive');
+        if (reason) this.toast(p, reason);
+      }
+      if (tickChannel(v, input.dt) === 'self-revive') {
+        if (resolveSelfRevive(v, this.rng())) this.onRevived(p, p.id);
+        else this.toast(p, "The medkit didn't take. You are still bleeding out");
       }
     }
 
@@ -583,7 +600,7 @@ export class Match implements MatchApi {
     const { fallDamage } = stepMove(this.islandOf(p), m, input, opts, this.propsOf(p));
     if (fallDamage > 0 && v.life === 'alive' && p.space === ISLAND_SPACE) {
       const kind = stormTick(v, fallDamage, 1, this.canBeDowned(p));
-      if (kind === 'down') this.onDowned(p, null, null, 'fall');
+      if (kind === 'down') this.onDowned(p, null, null);
       else if (kind === 'kill') { this.eliminatePlayer(p, 'fall', null, null); return; }
       else this.toast(p, `Hard landing: -${Math.round(fallDamage)} HP`);
     }
@@ -603,7 +620,7 @@ export class Match implements MatchApi {
       else if (v.channel.kind !== 'revive' && a.reloading > 0) {
         // A reload and a heal never run together: a deliberate reload (R, or a fresh trigger pull on an empty
         // magazine) cancels the heal; anything else (a trigger held through the channel) waits.
-        if (!reloadingBefore && (pressed(BTN.reload) || pressed(BTN.fire))) this.cancelChannelOf(p);
+        if (!downed && !reloadingBefore && (pressed(BTN.reload) || pressed(BTN.fire))) this.cancelChannelOf(p);
         else a.reloading = 0;
       }
     }
@@ -679,7 +696,7 @@ export class Match implements MatchApi {
       if (kind === 'kill' || kind === 'down') this.endRound(victim.gulag.round, shooter, [victim]);
       return;
     }
-    if (kind === 'down') this.onDowned(victim, shooter.id, weapon, 'weapon');
+    if (kind === 'down') this.onDowned(victim, shooter.id, weapon);
     else if (kind === 'kill') this.eliminatePlayer(victim, 'weapon', shooter.id, weapon);
   }
 
@@ -738,24 +755,37 @@ export class Match implements MatchApi {
     return best;
   }
 
+  /** Starts reviving a downed teammate; it interrupts (but doesn't spend) their own self-revive attempt. */
+  private startRevive(p: MatchPlayer, target: MatchPlayer, kind: 'revive' | 'medkit-revive'): void {
+    if (startChannel(p.vitals, kind, target.id) !== null) return;
+    target.vitals.revivedBy = p.id;
+    cancelChannel(target.vitals);
+  }
+
+  private onRevived(p: MatchPlayer, reviver: string): void {
+    p.downedBy = null; p.downedWeapon = null;
+    this.broadcast({ type: 'revive', reviver, target: p.id });
+  }
+
   private cancelChannelOf(p: MatchPlayer): void {
     const ch = p.vitals.channel;
-    if (ch?.kind === 'revive' && ch.targetId) {
+    if (ch?.targetId) {
       const target = this.byId.get(ch.targetId);
       if (target && target.vitals.revivedBy === p.id) target.vitals.revivedBy = null;
     }
     cancelChannel(p.vitals);
   }
 
-  /** Duos only, on the island, and only while a teammate is still up there (alive, not downed). */
+  /**
+   * Everyone on the island bleeds out before being eliminated, Solo included and even with no teammate up:
+   * a medkit can still save them. A Gulag round ends at 0 HP.
+   */
   private canBeDowned(p: MatchPlayer): boolean {
-    if (this.config.mode !== 'duos' || p.space !== ISLAND_SPACE) return false;
-    for (const q of this.teams.get(p.team)!) if (q !== p && q.vitals.life === 'alive' && q.space === ISLAND_SPACE) return true;
-    return false;
+    return p.space === ISLAND_SPACE;
   }
 
-  private onDowned(p: MatchPlayer, attacker: string | null, weapon: WeaponId | null, cause: 'weapon' | 'storm' | 'fall'): void {
-    p.downedBy = attacker; p.downedWeapon = weapon; p.downedCause = cause;
+  private onDowned(p: MatchPlayer, attacker: string | null, weapon: WeaponId | null): void {
+    p.downedBy = attacker; p.downedWeapon = weapon;
     this.broadcast({ type: 'down', attacker, victim: p.id });
   }
 
@@ -765,7 +795,7 @@ export class Match implements MatchApi {
     if (p.vitals.life !== 'dead') eliminate(p.vitals);
     // Anyone reviving this player stops.
     for (const q of this.teams.get(p.team)!) {
-      if (q.vitals.channel?.kind === 'revive' && q.vitals.channel.targetId === p.id) cancelChannel(q.vitals);
+      if (q.vitals.channel?.targetId === p.id) cancelChannel(q.vitals);
     }
     const drops = deathDrops(p.arsenal, p.vitals);
     if (drops.length) this.loot.scatter(drops, p.move.x, p.move.y, p.move.z, this.rng() * Math.PI * 2);
@@ -781,12 +811,6 @@ export class Match implements MatchApi {
     if (cause !== 'disconnect' && this.canGoToGulag(p)) this.sendToGulag(p);
     else p.eliminatedAt = this.time;
 
-    const team = this.teams.get(p.team)!;
-    if (!team.some(m => m.vitals.life === 'alive' && m.space === ISLAND_SPACE)) {
-      for (const m of team) {
-        if (m.vitals.life === 'downed') this.eliminatePlayer(m, m.downedCause === 'weapon' || !m.downedCause ? 'bleed' : m.downedCause, m.downedBy, m.downedWeapon);
-      }
-    }
     this.placeTeamIfOut(p.team);
   }
 
@@ -940,7 +964,7 @@ export class Match implements MatchApi {
       p.arsenal = ar;
       p.gulag = { state: 'countdown', round: r, until: r.until };
       p.prevButtons = 0;
-      p.downedBy = null; p.downedWeapon = null; p.downedCause = null;
+      p.downedBy = null; p.downedWeapon = null;
       const foe = k === 0 ? b : a;
       this.toast(p, `Gulag: 1v1 vs ${foe.name}. Win to redeploy!`);
     });
@@ -972,11 +996,13 @@ export class Match implements MatchApi {
     }
   }
 
-  /** Out of the Gulag for good (lost): back to the island view to spectate a teammate. */
+  /** Out of the Gulag for good (lost): back to the island to spectate. */
   private leaveGulag(p: MatchPlayer): void {
     p.gulag = null;
     p.zone = 'island';
     p.space = ISLAND_SPACE;
+    // Arena coordinates mean nothing here: the spectator camera starts over the safe zone.
+    p.move = createMoveState(this.island, this.storm.x, this.storm.z, 0);
     p.arsenal.slots = [null, null];
     zeroAmmo(p.arsenal);
   }
@@ -1042,8 +1068,7 @@ export class Match implements MatchApi {
       if (h === skip) continue;
       const watch = this.watched(h);
       if (watch.space !== src.space) continue;
-      const c = watch.move;
-      const dx = c.x - src.move.x, dz = c.z - src.move.z;
+      const dx = watch.x - src.move.x, dz = watch.z - src.move.z;
       if (dx * dx + dz * dz <= r2) h.events.push(ev);
     }
   }
@@ -1065,31 +1090,101 @@ export class Match implements MatchApi {
     return out;
   }
 
-  private spectatingTarget(h: MatchPlayer): MatchPlayer | null {
-    if (h.vitals.life !== 'dead' || h.gulag) return null;
-    const team = this.teams.get(h.team)!;
-    return team.find(m => m !== h && m.vitals.life === 'alive' && m.space === ISLAND_SPACE)
-      ?? team.find(m => m !== h && m.vitals.life === 'downed' && m.space === ISLAND_SPACE) ?? null;
+  // ---------- Spectators (eliminated for good) ----------
+
+  private isSpectator(h: MatchPlayer): boolean {
+    return h.vitals.life === 'dead' && !h.gulag && h.eliminatedAt !== null;
   }
 
-  /** Whose space and position this human's view follows: a spectated teammate, the oldest Gulag round (queued), or self. */
-  private watched(h: MatchPlayer): { space: number; move: MoveState } {
+  /** Players (humans and bots) a spectator can follow: up or downed on the island, and out of the plane. */
+  private watchable(q: MatchPlayer | undefined): q is MatchPlayer {
+    return !!q && onIsland(q) && !q.temp && q.move.air !== 'plane';
+  }
+
+  private watchableMate(h: MatchPlayer): MatchPlayer | null {
+    const mates = this.teams.get(h.team)!.filter(m => m !== h && this.watchable(m));
+    return mates.find(m => m.vitals.life === 'alive') ?? mates[0] ?? null;
+  }
+
+  /** The next (step 1) or previous (-1) watchable player in match order after `from`. */
+  private cycleFrom(from: number, step: 1 | -1): MatchPlayer | null {
+    const n = this.players.length;
+    for (let i = 1; i <= n; i++) {
+      const q = this.players[(((from + step * i) % n) + n) % n];
+      if (this.watchable(q)) return q;
+    }
+    return null;
+  }
+
+  /**
+   * New spectators follow a teammate who is still up, else fly freely from where they fell. When the followed
+   * player is eliminated, move on to a teammate, else to the next player.
+   */
+  private updateSpectator(h: MatchPlayer): void {
+    if (!this.isSpectator(h)) return;
+    if (!h.spec) {
+      h.spec = { target: this.watchableMate(h)?.id ?? null, x: h.move.x, z: h.move.z };
+    }
+    const spec = h.spec;
+    if (spec.target === null) return;
+    let q = this.byId.get(spec.target);
+    if (!this.watchable(q)) {
+      const next = this.watchableMate(h) ?? this.cycleFrom(q ? this.players.indexOf(q) : 0, 1);
+      spec.target = next?.id ?? null;
+      if (!next) return;
+      q = next;
+    }
+    spec.x = q.move.x; spec.z = q.move.z;
+  }
+
+  spectate(playerId: string, view: SpectateView): void {
+    const h = this.byId.get(playerId);
+    if (!h || h.bot || !h.connected || this._finished) return;
+    this.updateSpectator(h);
+    const spec = h.spec;
+    if (!spec) return;
+    if (view === 'free') { spec.target = null; return; }
+    const current = spec.target === null ? undefined : this.byId.get(spec.target);
+    let next: MatchPlayer | null = null;
+    if (current) next = this.cycleFrom(this.players.indexOf(current), view === 'next' ? 1 : -1);
+    else {
+      // From the free camera: whoever is closest to it.
+      let best = Infinity;
+      for (const q of this.players) {
+        if (!this.watchable(q)) continue;
+        const d = Math.hypot(q.move.x - spec.x, q.move.z - spec.z);
+        if (d < best) { best = d; next = q; }
+      }
+    }
+    if (next) spec.target = next.id;
+    this.updateSpectator(h);
+  }
+
+  moveSpectator(playerId: string, x: number, z: number): void {
+    const spec = this.byId.get(playerId)?.spec;
+    if (!spec || spec.target !== null || !finite(x) || !finite(z)) return;
+    const lim = this.island.half + SPECTATOR_MARGIN;
+    spec.x = Math.max(-lim, Math.min(lim, x));
+    spec.z = Math.max(-lim, Math.min(lim, z));
+  }
+
+  /** Whose space and position this human's view follows: their spectator camera, the oldest Gulag round (queued), or self. */
+  private watched(h: MatchPlayer): { space: number; x: number; z: number } {
     if (h.gulag?.state === 'queued') {
       const r = this.rounds[0];
-      return { space: r ? r.id : QUEUE_SPACE, move: h.move };
+      return { space: r ? r.id : QUEUE_SPACE, x: h.move.x, z: h.move.z };
     }
-    const spec = this.spectatingTarget(h);
-    return spec ? { space: spec.space, move: spec.move } : { space: h.space, move: h.move };
+    if (h.spec) return { space: ISLAND_SPACE, x: h.spec.x, z: h.spec.z };
+    return { space: h.space, x: h.move.x, z: h.move.z };
   }
 
   private snapshotFor(h: MatchPlayer, t: number, now: number, alive: number, teamsAlive: number, planeT: number | null): Snapshot {
-    const spec = this.spectatingTarget(h);
-    const watch = this.watched(h);
-    const c = watch.move;
+    const following = h.spec?.target ?? null;
+    const c = this.watched(h);
     const r2 = VIEW_RADIUS * VIEW_RADIUS;
     const entities: EntitySnap[] = [];
     for (const q of this.players) {
-      if (q === h || q.space !== watch.space || q.move.air === 'plane') continue;
+      if (q === h || q.space !== c.space || q.move.air === 'plane') continue;
       const mate = q.team === h.team;
       if (!mate) {
         if (q.vitals.life === 'dead' && !q.gulag) continue;
@@ -1097,13 +1192,14 @@ export class Match implements MatchApi {
         if (dx * dx + dz * dz > r2) continue;
       }
       const slot = q.arsenal.slots[q.arsenal.active];
+      const stats = mate || q.id === following;
       entities.push({
         id: q.id, name: q.name, team: q.team,
         x: q.move.x, y: q.move.y, z: q.move.z, yaw: q.move.yaw, pitch: q.move.pitch,
         crouching: q.move.crouching, life: q.vitals.life,
         weapon: slot?.weapon ?? null, rarity: slot?.rarity ?? null,
         fired: q.fired,
-        hp: mate ? q.vitals.hp : null, armor: mate ? q.vitals.armor : null, downedHp: mate ? q.vitals.downedHp : null,
+        hp: stats ? q.vitals.hp : null, armor: stats ? q.vitals.armor : null, downedHp: stats ? q.vitals.downedHp : null,
         air: q.move.air,
       });
     }
@@ -1122,7 +1218,9 @@ export class Match implements MatchApi {
         ammo: { ...a.ammo },
         reload: reloadProgress(a),
         kills: h.kills,
-        spectating: spec?.id ?? null,
+        spectator: h.spec !== null,
+        spectating: following,
+        placed: this.placements.get(h.team) ?? null,
         zone: h.zone,
         gulag: this.gulagSelf(h),
         damageDealt: Math.round(h.damageDealt),

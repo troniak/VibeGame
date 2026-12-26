@@ -8,6 +8,8 @@ import {
 } from '../shared/src/protocol';
 import { createMoveState, eyePosition } from '../shared/src/movement';
 import { raycastWorld } from '../shared/src/combat';
+import { hit } from '../shared/src/survival';
+import { HEALTH } from '../shared/src/rules';
 import { createRng } from '../shared/src/rng';
 import type { Island } from '../shared/src/island';
 import { PropColliders } from '../shared/src/colliders';
@@ -247,7 +249,7 @@ describe('Match', () => {
     let out = m.step();
     for (let i = 0; i < 20_000 && !m.match.finished; i++) out = m.step();
     expect(m.match.finished).toBe(true);
-    expect(m.events('b').some(e => e.type === 'kill' && e.victim === 'a' && e.cause === 'storm')).toBe(true);
+    expect(m.events('b').some(e => e.type === 'kill' && e.victim === 'a' && e.cause === 'bleed' && e.killer === null)).toBe(true);
     expect(out.results!.find(r => r.playerId === 'a')!.result.placement).toBe(2);
   });
 
@@ -287,7 +289,7 @@ describe('Match', () => {
     expect(m.snaps.get('c')!.at(-1)!.self.spectating).toBe('d');
   });
 
-  it('Duos: when the last standing teammate dies, downed teammates are eliminated too', () => {
+  it('Duos: with the whole team down, both keep bleeding out before the match ends', () => {
     const m = makeMatch({ players: [human('a', 0), human('b', 0), human('c', 1), human('d', 1)], config: { mode: 'duos' } });
     const s = openSpot(m.match.island, m.match.props);
     const next = inputs();
@@ -295,19 +297,107 @@ describe('Match', () => {
     teleport(m.match, 'c', s.x, s.z - 8);
     teleport(m.match, 'd', s.x + 2.5, s.z - 8);
     m.step();
-    m.match.inspect('c')!.vitals.hp = 1;
-    shoot(m, next, 'a', m.match.inspect('c')!.move);
-    expect(m.match.inspect('c')!.vitals.life).toBe('downed');
-    m.match.inspect('d')!.vitals.hp = 1;
-    const out = shoot(m, next, 'a', m.match.inspect('d')!.move);
-    expect(m.match.inspect('d')!.vitals.life).toBe('dead');
-    expect(m.match.inspect('c')!.vitals.life).toBe('dead');
+    const c = m.match.inspect('c')!, d = m.match.inspect('d')!;
+    c.vitals.hp = 1;
+    shoot(m, next, 'a', c.move);
+    d.vitals.hp = 1;
+    shoot(m, next, 'a', d.move);
+    expect([c.vitals.life, d.vitals.life]).toEqual(['downed', 'downed']);
+    expect(m.match.finished).toBe(false);
+    let out = m.step();
+    for (let i = 0; i < (BLEED_OUT_SECONDS + 1) * TICK_RATE && !m.match.finished; i++) out = m.step();
+    expect([c.vitals.life, d.vitals.life]).toEqual(['dead', 'dead']);
     expect(m.match.finished).toBe(true);
     const res = new Map(out.results!.map(r => [r.playerId, r.result]));
     expect(res.get('a')!.placement).toBe(1);
     expect(res.get('c')!.placement).toBe(2);
     expect(res.get('a')!.winners).toEqual(['a', 'b']);
     expect(res.get('a')!.kills).toBe(2);
+  });
+
+  /** Solo: b is downed with a medkit and presses H; roll is what the match rng returns. */
+  function selfRevive(roll: number) {
+    const m = makeMatch({ players: [human('a', 0), human('b', 1), human('c', 2)] });
+    const next = inputs();
+    const b = m.match.inspect('b')!;
+    b.vitals.medkits = 1;
+    hit(b.vitals, 999, true);
+    (m.match as unknown as { rng: () => number }).rng = () => roll;
+    const x0 = b.move.x, z0 = b.move.z;
+    for (let i = 0; i < (HEALTH.medkitSeconds + 0.5) * TICK_RATE; i++) {
+      m.match.pushInputs('b', [next('b', BTN.forward | (i < 3 ? BTN.medkit : 0))]);
+      m.step();
+      if (i === 60) {
+        expect(b.vitals.channel?.kind).toBe('self-revive');
+        expect(b.vitals.downedHp).toBeLessThan(100); // still bleeding
+        expect(Math.hypot(b.move.x - x0, b.move.z - z0)).toBeGreaterThan(0.5); // and crawling
+      }
+    }
+    return { m, b, next };
+  }
+
+  it('a downed player who wins the 10% roll is back up at full HP', () => {
+    const { m, b } = selfRevive(0.05);
+    expect(b.vitals).toMatchObject({ life: 'alive', hp: 100, medkits: 0 });
+    expect(m.events('a').some(e => e.type === 'revive' && e.reviver === 'b' && e.target === 'b')).toBe(true);
+  });
+
+  it('a downed player who loses the roll keeps bleeding, with no second try', () => {
+    const { m, b, next } = selfRevive(0.5);
+    expect(b.vitals).toMatchObject({ life: 'downed', medkits: 1, channel: null });
+    m.match.pushInputs('b', [next('b', BTN.medkit)]);
+    m.step();
+    expect(b.vitals.channel).toBeNull();
+    for (let i = 0; i < BLEED_OUT_SECONDS * TICK_RATE; i++) m.step();
+    expect(b.vitals.life).toBe('dead');
+  });
+
+  it('Duos: a partner presses H to bring a downed teammate back with a medkit', () => {
+    const m = makeMatch({ players: [human('a', 0), human('b', 0), human('c', 1)], config: { mode: 'duos' } });
+    const next = inputs();
+    const s = openSpot(m.match.island, m.match.props);
+    teleport(m.match, 'a', s.x, s.z);
+    teleport(m.match, 'b', s.x + 1.5, s.z);
+    const a = m.match.inspect('a')!, b = m.match.inspect('b')!;
+    a.vitals.medkits = 1;
+    b.vitals.medkits = 1;
+    hit(b.vitals, 999, true);
+    m.match.pushInputs('b', [next('b', BTN.medkit)]);
+    m.step();
+    expect(b.vitals.channel?.kind).toBe('self-revive');
+    // The partner takes over; the unfinished attempt isn't spent. Starting bare-handed (F) and switching works.
+    m.match.pushInputs('a', [next('a', BTN.interact)]);
+    m.step();
+    expect(a.vitals.channel?.kind).toBe('revive');
+    m.match.pushInputs('a', [next('a', BTN.interact | BTN.medkit)]);
+    m.step();
+    expect(a.vitals.channel?.kind).toBe('medkit-revive');
+    expect(b.vitals).toMatchObject({ channel: null, revivedBy: 'a', selfReviveUsed: false });
+    const bleed = b.vitals.downedHp;
+    for (let i = 0; i < REVIVE_SECONDS * TICK_RATE - 10; i++) { m.match.pushInputs('a', [next('a', 0)]); m.step(); }
+    expect(b.vitals.downedHp).toBe(bleed);
+    for (let i = 0; i < 15; i++) { m.match.pushInputs('a', [next('a', 0)]); m.step(); }
+    expect(b.vitals).toMatchObject({ life: 'alive', hp: 100, medkits: 1, revivedBy: null });
+    expect(a.vitals.medkits).toBe(0);
+  });
+
+  it('Duos: walking away stops a medkit revive and keeps the medkit', () => {
+    const m = makeMatch({ players: [human('a', 0), human('b', 0), human('c', 1)], config: { mode: 'duos' } });
+    const next = inputs();
+    const s = openSpot(m.match.island, m.match.props);
+    teleport(m.match, 'a', s.x, s.z);
+    teleport(m.match, 'b', s.x + 1.5, s.z);
+    const a = m.match.inspect('a')!, b = m.match.inspect('b')!;
+    a.vitals.medkits = 1;
+    hit(b.vitals, 999, true);
+    m.match.pushInputs('a', [next('a', BTN.medkit)]);
+    m.step();
+    expect(b.vitals.revivedBy).toBe('a');
+    teleport(m.match, 'a', s.x, s.z - 8);
+    m.match.pushInputs('a', [next('a', 0)]);
+    m.step();
+    expect(a.vitals).toMatchObject({ channel: null, medkits: 1 });
+    expect(b.vitals).toMatchObject({ life: 'downed', revivedBy: null });
   });
 
   it('ends with correct placements, kills and winners', () => {
@@ -321,7 +411,10 @@ describe('Match', () => {
     for (const victim of ['c', 'bot', 'b']) {
       teleport(m.match, victim, s.x, s.z - 8);
       m.match.inspect(victim)!.vitals.hp = 1;
-      const out = shoot(m, next, 'a', m.match.inspect(victim)!.move);
+      shoot(m, next, 'a', m.match.inspect(victim)!.move);
+      expect(m.match.inspect(victim)!.vitals.life).toBe('downed');
+      m.match.inspect(victim)!.vitals.downedHp = 0.01; // skip the bleed-out
+      const out = m.step();
       expect(m.match.inspect(victim)!.vitals.life).toBe('dead');
       if (victim !== 'b') { expect(out.results).toBeNull(); teleport(m.match, victim, s.x + 50, s.z + 50); }
       else {

@@ -12,6 +12,8 @@ import {
 // ---------- fakes ----------
 
 class FakeMatch implements MatchApi {
+  spectate(): void {}
+  moveSpectator(): void {}
   readonly id: string;
   tick = 0;
   finished = false;
@@ -122,6 +124,12 @@ describe('parseClientMessage', () => {
     expect(parseClientMessage('{"t":"joinLobby","code":"ABC234"}')).toEqual({ t: 'joinLobby', code: 'ABC234' });
     for (const t of ['listLobbies', 'startLobby', 'leaveLobby', 'leaveMatch']) expect(parseClientMessage(JSON.stringify({ t }))).toEqual({ t });
     expect(parseClientMessage(JSON.stringify({ t: 'input', inputs: [input, { ...input, seq: 2, buttons: BTN_MASK, slot: 1 }] }))?.t).toBe('input');
+  });
+
+  it('accepts spectator messages and rejects bad ones', () => {
+    for (const view of ['next', 'prev', 'free']) expect(parseClientMessage(JSON.stringify({ t: 'spectate', view }))).toEqual({ t: 'spectate', view });
+    expect(parseClientMessage('{"t":"spectateMove","x":10.5,"z":-3}')).toEqual({ t: 'spectateMove', x: 10.5, z: -3 });
+    for (const raw of ['{"t":"spectate"}', '{"t":"spectate","view":"me"}', '{"t":"spectateMove","x":1}', '{"t":"spectateMove","x":1e9,"z":0}']) expect(parseClientMessage(raw)).toBeNull();
   });
 
   it('strips unknown keys', () => {

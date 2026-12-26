@@ -9,10 +9,12 @@ import type { AssetManagerApi } from '../types';
 import type { EntitySnap } from '../../../shared/src/protocol';
 import type { WeaponId } from '../../../shared/src/weapons';
 import type { CharacterClip } from '../assets/keys';
-import { CharacterRig } from './character';
+import { CharacterRig, crawlRate, downedClip } from './character';
 import { glowTexture } from './effects';
 
 const TEAM_COLOR = '#5ee0a0';
+/** Everyone else's nameplate, shown to spectators only. */
+const OTHER_COLOR = '#f1f4f6';
 const DOWNED_COLOR = '#ff5c5c';
 const POOL_MAX = 24;
 const FLASH_SECONDS = 0.06;
@@ -69,7 +71,7 @@ export function chooseClip(e: Pick<EntitySnap, 'life' | 'crouching'> & { air?: E
   if (e.life === 'dead') return 'death';
   if (e.air === 'parachute') return 'parachute';
   if (e.air === 'freefall') return 'fall';
-  if (e.life === 'downed') return 'downed';
+  if (e.life === 'downed') return downedClip(speed);
   if (vy < -7) return 'fall';
   if (e.crouching) return 'crouch';
   if (speed >= SPRINT_SPEED) return 'sprint';
@@ -86,6 +88,8 @@ export class RemotePlayers {
   private readonly tmp = new THREE.Vector3();
   /** Final-kill replay: show the eliminated player falling instead of hiding them. */
   showDead = false;
+  /** Spectators see everyone's nameplate, not only their team's. */
+  showAllNames = false;
 
   constructor(private readonly scene: THREE.Scene, private readonly assets: AssetManagerApi, private selfTeam: number) {
     this.root.name = 'remote-players';
@@ -242,7 +246,13 @@ export class RemotePlayers {
     const downed = e.life === 'downed';
     const air = e.air ?? null;
     const clip = chooseClip(e, r.speed, r.vy);
-    if (clip !== 'death' || r.rig.state !== 'death') r.rig.play(clip, 0.2);
+    // Getting down on the ground and back up on one knee takes a little longer than a change of gait.
+    if (clip !== 'death' || r.rig.state !== 'death') r.rig.play(clip, clip === 'crawl' || r.rig.state === 'crawl' ? 0.35 : 0.2);
+    if (clip === 'crawl') {
+      // Direction from this frame's step, magnitude from the smoothed speed.
+      const d = Math.hypot(dx, dz);
+      if (d > 1e-4 && !teleport) r.rig.setCrawlRate(crawlRate(dx / d * r.speed, dz / d * r.speed, e.yaw));
+    }
     if (air === 'freefall') {
       r.pose.rotation.x = FREEFALL_TILT;
       r.pose.position.set(0, FREEFALL_LIFT, 0);
@@ -276,12 +286,13 @@ export class RemotePlayers {
 
     // Teammate nameplate.
     const mate = e.team === this.selfTeam;
-    r.plate.visible = mate;
-    if (mate) {
-      const key = `${e.name}|${e.life}`;
+    const plate = mate || (this.showAllNames && e.name !== '');
+    r.plate.visible = plate;
+    if (plate) {
+      const key = `${e.name}|${e.life}|${mate}`;
       if (key !== r.plateKey) {
         r.plateKey = key;
-        this.drawPlate(r, e.name, downed);
+        this.drawPlate(r, e.name, downed, mate);
       }
       r.plate.position.set(0, downed ? NAMEPLATE_DOWNED_HEIGHT : NAMEPLATE_HEIGHT, 0);
       // Keep the plate a readable size: grows slowly with distance.
@@ -291,12 +302,12 @@ export class RemotePlayers {
     }
   }
 
-  private drawPlate(r: Remote, name: string, downed: boolean): void {
+  private drawPlate(r: Remote, name: string, downed: boolean, mate: boolean): void {
     const c = r.plateCanvas;
     const ctx = c.getContext('2d');
     if (!ctx) return;
     ctx.clearRect(0, 0, c.width, c.height);
-    const color = downed ? DOWNED_COLOR : TEAM_COLOR;
+    const color = downed ? DOWNED_COLOR : mate ? TEAM_COLOR : OTHER_COLOR;
     const label = downed ? `${name} · DOWNED` : name;
     ctx.font = '800 34px "Barlow Condensed","Arial Narrow",system-ui,sans-serif';
     ctx.textAlign = 'center';

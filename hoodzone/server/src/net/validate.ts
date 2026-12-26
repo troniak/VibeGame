@@ -3,7 +3,7 @@
  * variant exactly (types, finite numbers, bounded sizes) is rejected with null. Valid messages are returned
  * as fresh objects holding only the known fields, so handlers never see extra keys.
  */
-import { BTN, CALLSIGN_RE, HALL_ROOM_RE, LOBBY_SIZES, type ClientMessage, type LobbyConfig, type Mode, type PlayerInput } from '../../../shared/src/protocol';
+import { BTN, CALLSIGN_RE, HALL_ROOM_RE, LOBBY_SIZES, type ClientMessage, type LobbyConfig, type Mode, type PlayerInput, type SpectateView } from '../../../shared/src/protocol';
 import type { StormSpeed } from '../../../shared/src/rules';
 
 /** Largest accepted raw message (bytes of the UTF-16 string length; JSON from clients is ASCII in practice). */
@@ -18,10 +18,13 @@ const MAX_NAME_LEN = 32;
 const MAX_CODE_LEN = 16;
 /** Look angles are absolute radians; anything beyond this is garbage, not a real view. */
 const MAX_ANGLE = 1000;
+/** Spectator camera positions, world metres (the match clamps them to the island). */
+const MAX_COORD = 100_000;
 const MAX_SAFE_SEQ = Number.MAX_SAFE_INTEGER;
 
 const MODES: readonly Mode[] = ['solo', 'duos'];
 const STORM_SPEEDS: readonly StormSpeed[] = ['relaxed', 'normal', 'fast', 'blitz'];
+const SPECTATE_VIEWS: readonly SpectateView[] = ['next', 'prev', 'free'];
 const VISIBILITIES: readonly LobbyConfig['visibility'][] = ['public', 'private'];
 
 type Obj = Record<string, unknown>;
@@ -112,6 +115,13 @@ export function parseClientMessage(raw: string): ClientMessage | null {
       return { t: 'startLobby' };
     case 'leaveLobby':
       return { t: 'leaveLobby' };
+    case 'spectate':
+      return oneOf(data.view, SPECTATE_VIEWS) ? { t: 'spectate', view: data.view } : null;
+    case 'spectateMove': {
+      const { x, z } = data;
+      if (!isFiniteNum(x) || !isFiniteNum(z) || Math.abs(x) > MAX_COORD || Math.abs(z) > MAX_COORD) return null;
+      return { t: 'spectateMove', x, z };
+    }
     case 'leaveMatch':
       return { t: 'leaveMatch' };
     case 'input': {

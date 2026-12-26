@@ -4,8 +4,8 @@ with Mixamo bone names, so client code and the Mixamo packer treat it like a Mix
 
 Two skinned meshes share the armature: part_body and part_head (helmet, face, neck), which the
 client uses for headshots. Every vertex is weighted 1.0 to one bone (rigid low-poly skinning).
-Nine actions are keyframed procedurally: idle, run, sprint, crouch, jump, fall, parachute,
-downed, death. A `socket_weapon` empty rides on the right hand.
+Ten actions are keyframed procedurally: idle, run, sprint, crouch, jump, fall, parachute,
+downed, crawl, death. A `socket_weapon` empty rides on the right hand.
 
 Pose numbers are game-space Euler angles in degrees (X = the character's left, Y up, Z forward;
 X rotation first), each relative to the parent bone. Positive X tips a hanging limb backward and
@@ -171,8 +171,88 @@ def _ease(t):
     return t * t * (3 - 2 * t)
 
 
+# Crawl: a wounded forearm crawl, prone. Planted hands and the pushing foot slide back under the body at
+# exactly CRAWL_SPEED, so they grip the ground when the game moves a downed player (CROUCH_SPEED *
+# DOWNED_SPEED_SCALE in shared/src). The client scales the playback rate with the real speed.
+CRAWL_SPEED = 0.6      # m/s
+CRAWL_SECONDS = 1.2    # one cycle (CLIP_FRAMES['crawl'] at 30 fps): a pull with each arm
+CRAWL_STANCE = 0.55    # share of the cycle a hand is planted (a little overlap between the arms)
+
+
+def _stride(phase, front, lift):
+    """(z, height) of a hand or foot: planted and sliding back at CRAWL_SPEED, then lifted forward again."""
+    phase %= 1.0
+    travel = CRAWL_SPEED * CRAWL_SECONDS * CRAWL_STANCE
+    if phase < CRAWL_STANCE:
+        return front - travel * phase / CRAWL_STANCE, 0.0
+    u = (phase - CRAWL_STANCE) / (1 - CRAWL_STANCE)
+    return front - travel * (1 - _ease(u)), lift * math.sin(math.pi * u)
+
+
+def _crawl(t):
+    """Bone rotations and hips offset for the crawl. The limbs are solved with two-bone IK in game space."""
+    p = t * 2 * math.pi
+    rx = lambda deg: Matrix.Rotation(math.radians(deg), 3, 'X')  # noqa: E731
+    # The torso rocks toward the planted arm; the hips swing the other way. Left hand is planted from t = 0.
+    rock = math.sin(p)
+    spine = {
+        'Hips': (84, 0, 0), 'Spine': (-6, 0, -4 * rock), 'Spine1': (-8, 0, -4 * rock), 'Spine2': (-6, 0, -3 * rock),
+        'Neck': (-18, 0, 3 * rock), 'Head': (-20 + 4 * math.cos(2 * p), 0, 5 * rock),
+    }
+    hips = Vector((0.015 * rock, 0.165 + 0.012 * math.cos(2 * p), -0.12))
+    rot, at = {}, {'Hips': hips}   # posed orientation and head position of each bone, game space
+
+    def place(bone):
+        parent = BONES[bone][2]
+        if parent:
+            at[bone] = at[parent] + rot[parent] @ (Vector(BONES[bone][0]) - Vector(BONES[parent][0]))
+        return rot[parent] if parent else Matrix.Identity(3)
+
+    for bone, deg in spine.items():
+        rot[bone] = place(bone) @ Euler([math.radians(a) for a in deg], 'XYZ').to_matrix()
+
+    def limb(upper, lower, target, pole):
+        """Point two bones so the lower one's tip reaches target, bending toward pole."""
+        place(upper)
+        a, b = (Vector(BONES[n][1]) - Vector(BONES[n][0]) for n in (upper, lower))
+        to = target - at[upper]
+        d = min(to.length, (a.length + b.length) * 0.995)
+        axis = to.normalized()
+        side = (pole - axis * pole.dot(axis)).normalized()
+        along = (a.length ** 2 - b.length ** 2 + d * d) / (2 * d)
+        joint = at[upper] + axis * along + side * math.sqrt(max(0.0, a.length ** 2 - along ** 2))
+        tip = at[upper] + axis * d
+        at[lower] = joint
+        rot[upper] = a.rotation_difference(joint - at[upper]).to_matrix()
+        rot[lower] = b.rotation_difference(tip - joint).to_matrix()
+
+    for side, s, off in (('Left', 1, 0.0), ('Right', -1, 0.5)):
+        # Arms: reach ahead, plant the hand, pull the body past it. Elbows out.
+        rot[f'{side}Shoulder'] = place(f'{side}Shoulder')
+        z, y = _stride(t + off, 0.76, 0.09)
+        limb(f'{side}Arm', f'{side}ForeArm', Vector((s * 0.2, 0.05 + y, z)), Vector((s, 0.15, -0.35)))
+        place(f'{side}Hand')
+        # Palm down, fingers ahead and a little inward; they droop while the hand is in the air.
+        rot[f'{side}Hand'] = rx(250 * y) @ Matrix.Rotation(math.radians(-s * 100), 3, 'Y')
+    # The right leg pushes along with the left arm, knee out to the side; the hurt left leg just drags.
+    z, y = _stride(t, -0.52, 0.03)
+    limb('RightUpLeg', 'RightLeg', Vector((-0.2, 0.13 + y, z)), Vector((-1, -0.12, 0.3)))
+    rot['RightFoot'] = rx(135)
+    limb('LeftUpLeg', 'LeftLeg', Vector((0.15 + 0.015 * rock, 0.06, -0.93 + 0.03 * math.cos(p))), Vector((0.9, 0.1, 0)))
+    rot['LeftFoot'] = Matrix.Rotation(math.radians(20), 3, 'Y') @ rx(165)
+
+    out = {}
+    for bone, m in rot.items():
+        parent = BONES[bone][2]
+        rel = rot[parent].inverted() @ m if parent else m
+        out[bone] = tuple(math.degrees(a) for a in rel.to_euler('XYZ'))
+    return out, tuple(hips - Vector(BONES['Hips'][0]))
+
+
 def pose(clip: str, t: float) -> tuple[dict, tuple]:
     """Bone rotations (degrees) and a hips offset (metres, game space) for a clip at phase t in [0, 1]."""
+    if clip == 'crawl':
+        return _crawl(t)
     p = t * 2 * math.pi
     r = dict(READY)
     hips = (0.0, 0.0, 0.0)
@@ -231,7 +311,7 @@ def pose(clip: str, t: float) -> tuple[dict, tuple]:
     return r, hips
 
 
-CLIP_FRAMES = dict(idle=60, run=20, sprint=16, crouch=60, jump=20, fall=30, parachute=60, downed=60, death=30)
+CLIP_FRAMES = dict(idle=60, run=20, sprint=16, crouch=60, jump=20, fall=30, parachute=60, downed=60, crawl=36, death=30)
 
 
 def _key_clip(arm, clip):
@@ -239,7 +319,10 @@ def _key_clip(arm, clip):
     ad = arm.animation_data or arm.animation_data_create()
     ad.action = act
     frames = CLIP_FRAMES[clip]
-    step = 2 if frames <= 30 else 4
+    step = 2 if frames <= 36 else 4
+    # The exporter counts time from frame 0, so a clip keyed from frame 1 holds its first pose for a frame each
+    # loop. That would show as a hitch in the steady crawl.
+    first = 0 if clip == 'crawl' else 1
     rest = {pb.name: pb.bone.matrix_local.to_3x3() for pb in arm.pose.bones}
     last = {}
     for f in list(range(0, frames, step)) + [frames]:
@@ -255,10 +338,10 @@ def _key_clip(arm, clip):
                 q = -q
             last[pb.name] = q
             pb.rotation_quaternion = q
-            pb.keyframe_insert('rotation_quaternion', frame=f + 1, group=pb.name)
+            pb.keyframe_insert('rotation_quaternion', frame=f + first, group=pb.name)
             if short == 'Hips':
                 pb.location = rest[pb.name].inverted() @ c.g2b(hips)
-                pb.keyframe_insert('location', frame=f + 1, group=pb.name)
+                pb.keyframe_insert('location', frame=f + first, group=pb.name)
     ad.action = None
     return act
 

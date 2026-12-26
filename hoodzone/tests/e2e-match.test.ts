@@ -196,13 +196,18 @@ describe('Phase 3 end to end (headless, real Match + real bot brains)', () => {
     place(p2(), spot.x, spot.z);
     place(p1(), spot.x, spot.z - 8);
     p1().vitals.hp = 1; p1().vitals.armor = 0;
-    for (let i = 0; i < 12 && p1().vitals.life !== 'dead'; i++) {
+    for (let i = 0; i < 12 && p1().vitals.life === 'alive'; i++) {
       const { yaw, pitch } = aimAt(p2(), p1());
       override.set(H2, () => send(H2, BTN.ads | (i >= 6 && i % 2 === 0 ? BTN.fire : 0), yaw, pitch));
       override.set(H1, () => send(H1, 0, 0, 0));
       step();
     }
-    expect(events.get(H2)!.some(e => e.type === 'kill' && e.killer === H2 && e.victim === H1 && e.cause === 'weapon')).toBe(true);
+    // H1 goes down first (still on the island, no Gulag yet), then bleeds out (shortened) and H2 is credited.
+    expect(p1().vitals.life).toBe('downed');
+    expect(p1().gulag).toBeNull();
+    p1().vitals.downedHp = 0.01;
+    step();
+    expect(events.get(H2)!.some(e => e.type === 'kill' && e.killer === H2 && e.victim === H1 && e.cause === 'bleed')).toBe(true);
     expect(p1().gulag?.state).toBe('queued');
     expect(last.get(H1)!.self.zone).toBe('gulag');
     expect(last.get(H1)!.self.gulag?.state).toBe('queued');
@@ -213,8 +218,11 @@ describe('Phase 3 end to end (headless, real Match + real bot brains)', () => {
     p2().move.y += 40; p2().move.peakY = p2().move.y; p2().move.grounded = false;
     p2().vitals.hp = 1; p2().vitals.armor = 0;
     const firstOut = time();
-    for (let i = 0; i < 5 * TICK_RATE && !p2().gulag; i++) step();
-    expect(events.get(H2)!.some(e => e.type === 'kill' && e.victim === H2 && e.cause === 'fall')).toBe(true);
+    for (let i = 0; i < 5 * TICK_RATE && p2().vitals.life === 'alive'; i++) step();
+    expect(events.get(H2)!.some(e => e.type === 'down' && e.victim === H2 && e.attacker === null)).toBe(true);
+    p2().vitals.downedHp = 0.01;
+    step();
+    expect(p2().gulag).not.toBeNull();
     expect(time() - firstOut).toBeLessThan(GULAG_BOT_WAIT);
     // Two queued humans are paired with each other (no Gulag bot).
     for (let i = 0; i < 2 && p1().gulag?.state === 'queued'; i++) step();

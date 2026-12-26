@@ -69,7 +69,7 @@ export const CONTROLS: [string, string][] = [
   ['Q', 'Swap weapon'],
   ['1 / 2', 'Weapon slot'],
   ['X / 4', 'Apply plate'],
-  ['H / 5', 'Use medkit'],
+  ['H / 5', 'Use medkit (you or a downed teammate)'],
   ['MMB', 'Ping'],
   ['M', 'Map'],
   ['Esc', 'Menu'],

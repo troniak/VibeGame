@@ -7,12 +7,14 @@
  * - Bleed-out pauses completely while revivedBy is set (a teammate is channelling a revive).
  * - Going down zeroes armor, cancels any channel and ignores overkill damage (downedHp starts at 100).
  * - Taking damage never cancels a channel; the match cancels on movement or firing.
- * - tickChannel on a player who is no longer alive cancels the channel and returns null.
+ * - tickChannel on a player who is no longer alive cancels the channel and returns null (except a downed
+ *   player's self-revive, which runs while the bleed-out continues).
  */
 import {
   BLEED_OUT_SECONDS,
   REVIVE_HP,
   REVIVE_SECONDS,
+  SELF_REVIVE_CHANCE,
   type ChannelKind,
   type DamageKind,
   type Vitals,
@@ -35,13 +37,14 @@ export function createVitals(): Vitals {
     downedHp: 0,
     channel: null,
     revivedBy: null,
+    selfReviveUsed: false,
   };
 }
 
 /** Starts a channel. Returns null when started, else a human-readable reason. */
 export function startChannel(v: Vitals, kind: ChannelKind, targetId?: string): string | null {
-  if (v.life === 'downed') return 'You are downed';
   if (v.life === 'dead') return 'You are eliminated';
+  if (v.life === 'downed' && kind !== 'self-revive') return 'You are downed';
   if (v.channel) return 'Already busy';
   switch (kind) {
     case 'plate':
@@ -58,17 +61,31 @@ export function startChannel(v: Vitals, kind: ChannelKind, targetId?: string): s
       if (!targetId) return 'No one to revive';
       v.channel = { kind, t: 0, total: REVIVE_SECONDS, targetId };
       return null;
+    case 'medkit-revive':
+      if (!targetId) return 'No one to revive';
+      if (v.medkits <= 0) return 'No medkits';
+      v.channel = { kind, t: 0, total: REVIVE_SECONDS, targetId };
+      return null;
+    case 'self-revive':
+      if (v.life !== 'downed') return 'You are not downed';
+      if (v.medkits <= 0) return 'No medkits';
+      if (v.selfReviveUsed) return 'You already tried a medkit';
+      if (v.revivedBy) return 'You are being revived';
+      v.channel = { kind, t: 0, total: HEALTH.medkitSeconds, targetId: null };
+      return null;
   }
 }
 
 /**
  * Advances the channel. On completion clears it, applies plate/medkit and returns its kind.
- * A finished revive returns 'revive' without touching the target: the match calls revive() on the target.
+ * A finished revive returns its kind without touching the target: the match calls revive() on the target
+ * ('medkit-revive' does use up the medkit). A finished 'self-revive' spends the attempt; the match then rolls
+ * it with resolveSelfRevive().
  */
 export function tickChannel(v: Vitals, dt: number): ChannelKind | null {
   const ch = v.channel;
   if (!ch) return null;
-  if (v.life !== 'alive') {
+  if (v.life !== (ch.kind === 'self-revive' ? 'downed' : 'alive')) {
     v.channel = null;
     return null;
   }
@@ -85,6 +102,10 @@ export function tickChannel(v: Vitals, dt: number): ChannelKind | null {
       v.medkits--;
       v.hp = HEALTH.maxHp;
     }
+  } else if (ch.kind === 'medkit-revive') {
+    v.medkits = Math.max(0, v.medkits - 1);
+  } else if (ch.kind === 'self-revive') {
+    v.selfReviveUsed = true;
   }
   return ch.kind;
 }
@@ -100,6 +121,7 @@ function goDown(v: Vitals): void {
   v.downedHp = DOWNED_HP;
   v.channel = null;
   v.revivedBy = null;
+  v.selfReviveUsed = false;
 }
 
 /** Drains downedHp; returns true (and eliminates) at 0. */
@@ -161,15 +183,26 @@ export function tickDowned(v: Vitals, dt: number): boolean {
   return drainDowned(v, BLEED_RATE * Math.max(0, dt));
 }
 
-/** Downed → alive at REVIVE_HP with 0 armor. No effect unless downed. */
-export function revive(v: Vitals): void {
+/** Downed → alive at hp with 0 armor. No effect unless downed. */
+export function revive(v: Vitals, hp: number = REVIVE_HP): void {
   if (v.life !== 'downed') return;
   v.life = 'alive';
-  v.hp = REVIVE_HP;
+  v.hp = hp;
   v.armor = 0;
   v.downedHp = 0;
   v.revivedBy = null;
   v.channel = null;
+}
+
+/**
+ * Rolls a finished self-revive (roll in 0..1). Success: uses the medkit, back up at full HP. Failure: still
+ * downed and the medkit is kept (it was never applied). True when the player is up again.
+ */
+export function resolveSelfRevive(v: Vitals, roll: number): boolean {
+  if (v.life !== 'downed' || v.medkits <= 0 || roll >= SELF_REVIVE_CHANCE) return false;
+  v.medkits--;
+  revive(v, HEALTH.maxHp);
+  return true;
 }
 
 /** Eliminated: dead with nothing left. Plates/medkits are kept so deathDrops() can drop them. */

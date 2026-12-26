@@ -421,6 +421,14 @@ export class GameServer {
         }
         return;
       }
+      case 'spectate':
+      case 'spectateMove': {
+        const live = conn.matchId ? this.matches.get(conn.matchId) : undefined;
+        if (!live || live.endedAt !== null || live.match.finished) return;
+        if (msg.t === 'spectate') live.match.spectate(id, msg.view);
+        else live.match.moveSpectator(id, msg.x, msg.z);
+        return;
+      }
       case 'leaveMatch':
         this.leaveMatch(conn);
         return;

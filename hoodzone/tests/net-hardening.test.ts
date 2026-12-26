@@ -67,6 +67,8 @@ describe('Connection.send backpressure', () => {
 // ---------- GameServer ----------
 
 class TimeMatch implements MatchApi {
+  spectate(): void {}
+  moveSpectator(): void {}
   readonly id: string;
   tick = 0;
   finished = false;

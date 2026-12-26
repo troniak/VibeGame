@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import type { WeaponId } from '../../../shared/src/weapons';
 import type { CharacterClip } from '../assets/keys';
 import type { AssetManagerApi } from '../types';
-import { CharacterRig } from './character';
+import { CharacterRig, CRAWL_SPEED, downedClip } from './character';
 
 const hidden = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
 /** The body stands slightly behind the eye so its head never shadows the weapon in your hands. */
@@ -16,7 +16,7 @@ export interface SelfShadowFrame {
 }
 
 export function selfClip(f: Pick<SelfShadowFrame, 'speed' | 'crouching' | 'grounded' | 'downed'>): CharacterClip {
-  if (f.downed) return 'downed';
+  if (f.downed) return downedClip(f.speed);
   if (!f.grounded) return 'fall';
   if (f.crouching) return 'crouch';
   return f.speed >= 6.2 ? 'sprint' : f.speed >= 0.8 ? 'run' : 'idle';
@@ -63,6 +63,7 @@ export class SelfShadow {
     // Stairs and small steps flicker `grounded`; only a real fall changes the pose.
     this.airTime = f.grounded ? 0 : this.airTime + dt;
     this.rig.play(selfClip({ ...f, grounded: this.airTime < 0.15 }));
+    this.rig.setCrawlRate(Math.min(1.5, f.speed / CRAWL_SPEED));
     this.rig.update(dt);
   }
 

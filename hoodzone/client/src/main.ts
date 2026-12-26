@@ -139,8 +139,10 @@ async function boot() {
   let session: GameSessionApi | null = null;
   let netSession: NetGameSession | null = null;
   let currentStart: MatchStart | null = null;
-  /** True while the provisional "eliminated" results are up (Solo, or the whole squad is out). */
+  /** True while the provisional "eliminated" results are up (opened with R while spectating). */
   let eliminatedShown = false;
+  /** The whole squad is out and the player has been told. */
+  let outAnnounced = false;
   /** The lobby we were in when the last match launched (Play Again re-queues the same way). */
   let lastLobby: LastLobby | null = null;
   /** Play Again tried to rejoin a custom lobby: if that fails, fall back to Quick Play. */
@@ -336,6 +338,7 @@ async function boot() {
     if (session === netSession) session = null;
     netSession = null;
     eliminatedShown = false;
+    outAnnounced = false;
     audio.silence();
   }
 
@@ -356,6 +359,7 @@ async function boot() {
     const leave = () => { if (provisional && netSession) { net?.send({ t: 'leaveMatch' }); teardownOnline(); } };
     results.show(result, {
       onPlayAgain: () => { leave(); playAgain(m?.config.mode ?? 'solo'); },
+      onSpectate: provisional ? () => { eliminatedShown = false; hud.setVisible(true); resume(); } : undefined,
       onLobby: () => { leave(); if (returnUrl) returnToGameHall(); else showLobby(); },
       lobbyLabel: returnUrl ? 'Return to game hall' : undefined,
       teams, mode: m?.config.mode, selfName, selfId: m?.selfId, provisional,
@@ -404,12 +408,18 @@ async function boot() {
     caption.hidden = false;
   }
 
-  /** Eliminated with no teammate to watch: show the result now instead of a frozen view until matchEnd. */
+  /** The squad is out: the match goes on in spectator view, with the results a key away. */
+  function announceOut(result: MatchResult): void {
+    outAnnounced = true;
+    audio.play({ kind: 'ui', ui: 'defeat' });
+    hud.toast(`You placed #${result.placement}. Now spectating`);
+  }
+
+  /** Results so far, opened by a spectator: play again, leave, or keep watching. */
   function showEliminated(result: MatchResult): void {
     eliminatedShown = true;
     eliminatedAt = performance.now();
     audio.silence();
-    audio.play({ kind: 'ui', ui: 'defeat' });
     releaseToMenus();
     input.clear();
     input.exitLock();
@@ -578,10 +588,12 @@ async function boot() {
         if (hit) session.togglePing(hit.x, hit.z);
       }
     }
+    const wantsResults = flow.state === 'playing' && input.pressed('KeyR');
     input.endFrame();
-    if (netSession && !eliminatedShown && !ceremony) {
+    if (netSession && !eliminatedShown && !ceremony && (wantsResults || !outAnnounced)) {
       const out = netSession.eliminatedResult();
-      if (out) showEliminated(out);
+      if (out && !outAnnounced) announceOut(out);
+      else if (out && wantsResults) showEliminated(out);
     }
     if (menu.isOpen) menu.refreshReturnAvailability();
     start.refreshReturnAvailability();

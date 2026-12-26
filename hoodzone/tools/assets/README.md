@@ -28,7 +28,7 @@ operator per animation clip. Add `&procedural=1` to compare against the fallback
 | --- | --- | --- |
 | `weapon:*` (7) | `models/weapons/<id>.glb` | barrel along −Z, grip at the origin; empties `socket_muzzle`, `socket_grip`, `socket_support`, `socket_optic`, `socket_ads` |
 | `arms` | `models/characters/arms.glb` | nodes `arm_right` / `arm_left`, hands at their origins; the viewmodel pins them to the grip and support sockets |
-| `character:operator` | `models/characters/operator.glb` | skinned, Mixamo bone names, meshes `part_body` + `part_head`, clips `idle run sprint crouch jump fall parachute downed death`, `socket_weapon` on the right hand |
+| `character:operator` | `models/characters/operator.glb` | skinned, Mixamo bone names, meshes `part_body` + `part_head`, clips `idle run sprint crouch jump fall parachute downed crawl death`, `socket_weapon` on the right hand |
 | `ammo:*`, `crate(-open)`, `cache(-open)`, `plate`, `medkit` | `models/props/` | origin at bottom-centre |
 | `target`, `tree`, `rock` | `models/props/` | target meshes `part_head` / `part_body` / `part_base` |
 | `plane`, `parachute` | `models/vehicles/` | for the Phase 3 drop (not used in game yet) |
@@ -74,7 +74,7 @@ character instead:
 
 1. In Mixamo, upload or pick a character and download it as **FBX Binary, With Skin, T-pose**.
    Save it as `tools/assets/mixamo/character.fbx`.
-2. For each clip (`idle run sprint crouch jump fall parachute downed death`), download
+2. For each clip (`idle run sprint crouch jump fall parachute downed crawl death`), download
    **FBX Binary, Without Skin**, with **In Place** ticked where offered. Save each as
    `tools/assets/mixamo/<clip>.fbx`. Missing clips are skipped (the game plays idle instead).
    Other `*.fbx` files become extra clips.

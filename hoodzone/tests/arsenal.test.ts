@@ -5,7 +5,7 @@ import { HEALTH } from '../shared/src/rules';
 import { AMMO_CAP, WEAPONS, fireIntervalSeconds, magazineSize, type RarityId, type WeaponId } from '../shared/src/weapons';
 
 const vitals = (over: Partial<Vitals> = {}): Vitals => ({
-  hp: 100, armor: 0, plates: 0, medkits: 0, life: 'alive', downedHp: 0, channel: null, revivedBy: null, ...over,
+  hp: 100, armor: 0, plates: 0, medkits: 0, life: 'alive', downedHp: 0, channel: null, revivedBy: null, selfReviveUsed: false, ...over,
 });
 
 let seq = 0;
