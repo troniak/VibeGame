@@ -22,7 +22,7 @@ import {
   type MatchEvent, type MatchResult, type MatchStart, type MoveOptions, type MoveState, type PlaneRoute, type PlayerInput,
   type Snapshot, type SpectateView, type StormPlan, type StormView, type Vec3, type Vitals, type Zone,
 } from '../../../shared/src/protocol';
-import { createMoveState, eyePosition, stepMove } from '../../../shared/src/movement';
+import { createMoveState, eyePosition, stepMove, weaponButtons } from '../../../shared/src/movement';
 import { buildPropColliders, type PropColliders } from '../../../shared/src/colliders';
 import { HEALTH } from '../../../shared/src/rules';
 import {
@@ -613,7 +613,7 @@ export class Match implements MatchApi {
     // No shooting mid-vault (Phase 1: fire is skipped while player.vaulting). The automatic reload of an
     // empty magazine waits for a plate / medkit channel to finish (main's WeaponSystem rule).
     const healing = v.channel !== null && v.channel.kind !== 'revive';
-    const { fired, shots } = tickArsenal(a, input.dt, input, v.life === 'alive' && !m.vault, healing);
+    const { fired, shots } = tickArsenal(a, input.dt, { ...input, buttons: weaponButtons(m, btn) }, v.life === 'alive' && !m.vault, healing);
     if (v.channel) {
       // Swapping weapons cancels any channel (Phase 1: inv.select clears the channel).
       if (a.active !== activeBefore) this.cancelChannelOf(p);

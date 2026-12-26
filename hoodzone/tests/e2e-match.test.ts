@@ -64,7 +64,7 @@ function openSpot(island: Island, near: { x: number; z: number }): { x: number; 
 
 function aimAt(from: MatchPlayer, to: MatchPlayer) {
   const eye = eyePosition(from.move);
-  const dx = to.move.x - eye.x, dy = to.move.y + 1.0 - eye.y, dz = to.move.z - eye.z;
+  const dx = to.move.x - eye.x, dy = to.move.y + (to.vitals.life === 'downed' ? 0.35 : 1.0) - eye.y, dz = to.move.z - eye.z;
   return { yaw: Math.atan2(dx, -dz), pitch: Math.atan2(dy, Math.hypot(dx, dz)) };
 }
 

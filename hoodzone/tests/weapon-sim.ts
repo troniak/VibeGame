@@ -31,6 +31,8 @@ const player = {
 } as any;
 
 export interface SimOptions {
+  /** Overrides fields of the stand-in player (live: change it while the sim runs). */
+  player?: object;
   /** Replaces the default "never hit" target manager. */
   targets?: unknown;
   /** Prop colliders passed through WeaponSystemOptions.colliders. */
@@ -68,7 +70,8 @@ export async function makeSim(opts: SimOptions = {}): Promise<Sim> {
     requestLock() {},
     exitLock() {},
   } as any;
-  const frame = (dt: number) => { ws.update(dt, input, player, { dx: 0, dy: 0 }); input.endFrame(); };
+  const who = opts.player ? Object.setPrototypeOf(opts.player, player) : player;
+  const frame = (dt: number) => { ws.update(dt, input, who, { dx: 0, dy: 0 }); input.endFrame(); };
   const sim: Sim = {
     ws, inv, held, pressed, wheel,
     step(seconds, dt = 1 / 60) { const n = Math.round(seconds / dt); for (let i = 0; i < n; i++) frame(dt); },

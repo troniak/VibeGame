@@ -25,6 +25,10 @@ export const STAND_EYE = 1.65;
 export const CROUCH_EYE = 1.1;
 /** Step-up allowance; matches island.surfaceAt's 0.6 m. */
 export const STEP_HEIGHT = 0.6;
+/** After a sprint the weapon takes this long to come up before it can fire. */
+export const SPRINT_TO_FIRE = 0.15;
+/** Sprinting resumes this long after the trigger is released (longer than SPRINT_TO_FIRE, so a quick tap still fires). */
+export const FIRE_TO_SPRINT = 0.35;
 
 export const WALK_SPEED = 4.6;
 export const SPRINT_SPEED = 7.2;
@@ -117,6 +121,9 @@ export function createMoveState(island: Island, x: number, z: number, yaw = 0): 
     peakY: y,
     takeoffY: y,
     jumpBuffer: 0,
+    sprintLock: 0,
+    gunDelay: 0,
+    queuedShot: false,
     vault: null,
     air: null,
   };
@@ -126,9 +133,22 @@ export function eyePosition(s: MoveState): Vec3 {
   return { x: s.x, y: s.y + s.eyeHeight, z: s.z };
 }
 
+/**
+ * The buttons as the weapon sees them after stepMove: no trigger while the weapon is still coming up from a sprint,
+ * then a trigger pull even if a quick tap was released meanwhile. Server and client both fire from this.
+ */
+export function weaponButtons(s: MoveState, buttons: number): number {
+  if (s.gunDelay > 0) return buttons & ~BTN.fire;
+  return s.queuedShot ? buttons | BTN.fire : buttons;
+}
+
 /** True when the caller's speed scale marks the player as downed (crawling, no jump / sprint / vault). */
 export function isDownedScale(speedScale: number): boolean {
   return speedScale <= DOWNED_SPEED_SCALE;
+}
+
+function countDown(t: number, dt: number): number {
+  return t - dt > 1e-6 ? t - dt : 0;
 }
 
 /** Walkable height at (x, z): island surface (terrain, decks, roofs) or a standable prop top, both <= fromY + step. */
@@ -183,6 +203,14 @@ export function stepMove(
   const lowRoof = s.crouching && ceiling(solids, props, s.x, s.z, s.y + CROUCH_HEIGHT - 0.05) < s.y + STAND_HEIGHT;
   s.crouching = !s.swimming && (downed || held(BTN.crouch) || lowRoof);
   s.sprinting = !downed && held(BTN.sprint) && fwd > 0 && !opts.ads && opts.canSprint && !s.crouching;
+
+  // --- Firing interrupts the sprint; it resumes by itself while the key stays held ---
+  const fire = !downed && held(BTN.fire);
+  s.sprintLock = fire ? FIRE_TO_SPRINT : countDown(s.sprintLock, dt);
+  if (s.sprintLock > 0) s.sprinting = false;
+  if (s.gunDelay <= 0) s.queuedShot = false; // had its step
+  s.gunDelay = s.sprinting ? SPRINT_TO_FIRE : countDown(s.gunDelay, dt);
+  if (fire && s.gunDelay > 0) s.queuedShot = true;
 
   let speed = s.swimming ? SWIM_SPEED : s.crouching ? CROUCH_SPEED : s.sprinting ? SPRINT_SPEED : WALK_SPEED;
   if (opts.ads && !s.swimming) speed *= ADS_SPEED_SCALE;
