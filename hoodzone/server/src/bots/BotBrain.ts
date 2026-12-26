@@ -8,7 +8,7 @@
  *   skydive    → freefall / parachute: steer toward the drop POI, dive when roughly above it, let the chute
  *                auto-deploy; then loot that POI first.
  *   duel       → in the Gulag arena: no loot or storm logic; fight the opponent when visible, else close in.
- *   downed     → crawl toward the nearest standing teammate, else away from the nearest enemy.
+ *   downed     → crawl toward the nearest standing teammate, else away from the nearest enemy, else straight on.
  *   fight      → a visible enemy (other team) the bot is aware of is within weapon range. Awareness needs line
  *                of sight plus one of: inside the ~130° view cone, within earshot (20 m), the bot took damage
  *                in the last 2.5 s (the damage indicator), or it is the target already being tracked.
@@ -32,6 +32,8 @@
  *
  * Movement: samples ahead and sidesteps around tall buildings, the sea and the island edge (the river is
  * swum across); jumps when stuck for 1 s and picks a detour waypoint after 2 s without progress.
+ * Whatever the state, a bot that has stayed on one spot for a few seconds without a reason (healing, reviving)
+ * gives up its goal and walks off in the clearest direction (`keepMoving`).
  * Uses only BotView data and island queries; does not touch the match.
  */
 import type { Building, Poi } from '../../../shared/src/island';
@@ -71,6 +73,12 @@ const VIEW_HALF_ANGLE = 65 * DEG;
 const HEARING_RANGE = 20;
 /** After taking damage, every visible enemy counts as noticed for this long (stand-in for the damage indicator). */
 const HURT_AWARE_SECONDS = 2.5;
+/** Standing within STILL_RADIUS of one spot for this long without a reason means the bot is stuck. */
+const STILL_SECONDS = 3.5;
+const STILL_RADIUS = 1.2;
+/** Clearest walk (m) looked for when moving off a stuck spot. */
+const ESCAPE_REACH = 5;
+const MOVE_BUTTONS = BTN.forward | BTN.back | BTN.left | BTN.right;
 const PREFERRED_RANGE: Record<WeaponDef['class'], number> = {
   shotgun: 6, smg: 12, pistol: 14, revolver: 16, rifle: 25, marksman: 50, sniper: 80,
 };
@@ -110,6 +118,10 @@ class Bot implements DebuggableBotBrain {
   private jumpUntil = -Infinity;
   private detour: { x: number; z: number; until: number } | null = null;
   private prefer: 1 | -1 = 1;
+  private still: { x: number; z: number; t: number } | null = null;
+  private escape: { yaw: number; until: number } | null = null;
+  /** Heading a downed bot with no one to crawl to or from keeps to. */
+  private crawlYaw: number | null = null;
 
   // Loot
   private lootTarget: LootTarget | null = null;
@@ -199,6 +211,8 @@ class Bot implements DebuggableBotBrain {
     } else {
       buttons = this.alive(view);
     }
+    if (life !== 'downed') this.crawlYaw = null;
+    buttons = this.keepMoving(view, buttons);
 
     if (!Number.isFinite(this.yaw)) this.yaw = 0;
     if (!Number.isFinite(this.pitch)) this.pitch = 0;
@@ -315,13 +329,19 @@ class Bot implements DebuggableBotBrain {
     if (mates.length) {
       const mate = nearest(mates, m.x, m.z);
       if (Math.hypot(mate.x - m.x, mate.z - m.z) > 1.5) goal = { x: mate.x, z: mate.z };
-    } else {
+    } else if (!v.channel && !v.revivedBy) {
       // Only enemies the bot can actually see: a downed player has no wallhack either.
       const foes = view.players.filter(p => p.team !== view.self.team && p.life === 'alive' && p.visible);
       if (foes.length) {
         const f = nearest(foes, m.x, m.z);
         const away = yawTo(f.x, f.z, m.x, m.z);
         const d = yawDir(away);
+        goal = { x: m.x + d.x * 10, z: m.z + d.z * 10 };
+        this.crawlYaw = away;
+      } else {
+        // Nobody around: keep crawling one way rather than lie still.
+        this.crawlYaw ??= this.rng() * Math.PI * 2;
+        const d = yawDir(this.crawlYaw);
         goal = { x: m.x + d.x * 10, z: m.z + d.z * 10 };
       }
     }
@@ -621,7 +641,12 @@ class Bot implements DebuggableBotBrain {
     if (side !== 0) {
       const sideYaw = this.yaw + side * Math.PI / 2;
       const sd = yawDir(sideYaw);
-      if (this.fightBlocked(view, m.x + sd.x * 1.5, m.z + sd.z * 1.5)) { side = -side; this.strafeDir = side; }
+      if (this.fightBlocked(view, m.x + sd.x * 1.5, m.z + sd.z * 1.5)) {
+        side = -side;
+        // Walled in on both sides: stop flipping left and right on the spot.
+        if (this.fightBlocked(view, m.x - sd.x * 1.5, m.z - sd.z * 1.5)) side = 0;
+        this.strafeDir = side;
+      }
     }
     if (fwd !== 0) {
       const fd = yawDir(this.yaw + (fwd < 0 ? Math.PI : 0));
@@ -638,7 +663,10 @@ class Bot implements DebuggableBotBrain {
   /** Is a step to (x, z) a bad idea mid-fight: out of bounds, water, a wall, or (upstairs) a drop? */
   private fightBlocked(view: BotView, x: number, z: number): boolean {
     const m = view.self.move, island = view.island;
-    if (!island.structures || !structureAt(island, x, z, 0.6)) return blockedAt(island, x, z, m.y, this.edge, true);
+    if (!island.structures || !structureAt(island, x, z, 0.6)) {
+      // Already swimming: water is no reason to stay put.
+      return blockedAt(island, x, z, m.y, this.edge, !m.swimming);
+    }
     return islandSolids(island).blocks(x, z, 0.35, m.y + 0.6, m.y + 1.8) || island.surfaceAt(x, z, m.y) < m.y - 1.5;
   }
 
@@ -749,6 +777,12 @@ class Bot implements DebuggableBotBrain {
     const m = view.self.move;
     const d = Math.hypot(lt.x - m.x, lt.z - m.z);
     if (d > 2.0 || Math.abs(lt.y - m.y) > 1.6) {
+      // Right above or below it with no way up or down (loot on top of a prop or a roof edge): leave it.
+      if (d < 0.8 && !interiorStep(view.island, m.x, m.y, m.z, lt.x, lt.y, lt.z)) {
+        this.blacklist.set(lt.key, this.t + 45);
+        this.lootTarget = null;
+        return 0;
+      }
       lt.nearSince = null;
       return this.navigate(view, lt.x, lt.z, d > 12, lt.y);
     }
@@ -925,6 +959,59 @@ class Bot implements DebuggableBotBrain {
     if (sprint && (buttons & BTN.forward) && !(buttons & BTN.back) && view.self.vitals.life === 'alive') buttons |= BTN.sprint;
     if (this.watchProgress(view, true) || m.swimming) buttons |= BTN.jump;
     return buttons;
+  }
+
+  /**
+   * Last line of defence against a bot standing around: each state above decides for itself when it has "arrived" or
+   * is stuck, and a wrong answer froze bots for minutes. This only looks at where the body has been. After
+   * STILL_SECONDS on one spot it drops the current goals and walks off for a moment; aiming and firing carry on.
+   */
+  private keepMoving(view: BotView, buttons: number): number {
+    const m = view.self.move, v = view.self.vitals;
+    // Healing, plating, reviving and being revived are reasons to stay; downed bots crawl too slowly to judge.
+    if (v.life !== 'alive' || m.air || v.channel || v.revivedBy) {
+      this.still = this.escape = null;
+      return buttons;
+    }
+    if (this.escape && this.t < this.escape.until) {
+      const jump = m.swimming || this.t < this.jumpUntil ? BTN.jump : 0;
+      return (buttons & ~(MOVE_BUTTONS | BTN.crouch | BTN.sprint)) | moveButtons(this.yaw, this.escape.yaw) | jump;
+    }
+    this.escape = null;
+    if (!this.still || Math.hypot(m.x - this.still.x, m.z - this.still.z) > STILL_RADIUS) {
+      this.still = { x: m.x, z: m.z, t: this.t };
+      return buttons;
+    }
+    if (this.t - this.still.t < STILL_SECONDS) return buttons;
+    if (this.lootTarget) this.blacklist.set(this.lootTarget.key, this.t + 45);
+    this.lootTarget = this.lootMemory = null;
+    this.wanderGoal = this.detour = this.lastKnown = null;
+    this.escape = { yaw: this.clearestYaw(view), until: this.t + this.rand(0.8, 1.6) };
+    this.jumpUntil = this.t + 0.2;
+    this.still = null;
+    this.resetProgress(view);
+    return buttons;
+  }
+
+  /** The heading, out of a random dozen, with the longest walk before a wall, a big drop or the island edge. */
+  private clearestYaw(view: BotView): number {
+    const m = view.self.move, island = view.island, solids = islandSolids(island);
+    const from = this.rng() * Math.PI * 2;
+    let best = from, bestReach = -1;
+    for (let k = 0; k < 12; k++) {
+      const yaw = from + (k / 12) * Math.PI * 2, d = yawDir(yaw);
+      let reach = 0, y = m.y;
+      for (let r = 0.5; r <= ESCAPE_REACH; r += 0.5) {
+        const x = m.x + d.x * r, z = m.z + d.z * r;
+        if (Math.max(Math.abs(x), Math.abs(z)) > island.half - this.edge || solids.blocks(x, z, 0.35, y + 0.6, y + 1.8)) break;
+        const top = island.surfaceAt(x, z, y + 0.5);
+        if (!m.swimming && (top < y - 1.5 || top < -1.2)) break;
+        y = m.swimming ? m.y : top;
+        reach = r;
+      }
+      if (reach > bestReach) { bestReach = reach; best = yaw; }
+    }
+    return best;
   }
 
   private levelPitch(): void {
