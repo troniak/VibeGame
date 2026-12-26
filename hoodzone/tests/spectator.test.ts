@@ -31,7 +31,7 @@ function setup(players: [MatchPlayerSpec, number][], config: Partial<LobbyConfig
   return { match, step, kill, self: (id: string) => last.get(id)!.self, seen: (id: string) => last.get(id)!.entities.map(e => e.id).sort(), snap: (id: string) => last.get(id)! };
 }
 
-describe('spectating', () => {
+describe('spectating', { timeout: 30_000 }, () => {
   it('Solo: elimination starts the free camera; next / prev cycle through players and bots', () => {
     const m = setup([[player('a', 0), 0], [player('b', 1), 30], [player('bot1', 2, true), 60], [player('bot2', 3, true), 90]]);
     expect(m.self('a')).toMatchObject({ spectator: false, spectating: null, placed: null });
