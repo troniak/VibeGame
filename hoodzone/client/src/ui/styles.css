@@ -766,15 +766,21 @@ kbd {
 .hz-downed-hint { font-size: calc(13 * var(--u)); font-weight: 600; letter-spacing: 0.04em; text-transform: none; color: var(--hz-dim); text-align: center; }
 
 .hz-spectate {
-  position: absolute; left: 50%; bottom: calc(var(--pad) + 120 * var(--u));
+  position: absolute; left: 50%; bottom: var(--pad);
   transform: translateX(-50%);
-  display: flex; align-items: baseline; gap: 10px;
+  display: flex; flex-direction: column; align-items: center; gap: calc(6 * var(--u));
   padding: calc(6 * var(--u)) calc(18 * var(--u));
   background: var(--hz-panel);
   border: 1px solid var(--hz-border);
   border-bottom: 2px solid var(--hz-accent);
   border-radius: 3px;
 }
+.hz-spectate-head { display: flex; align-items: baseline; gap: 10px; white-space: nowrap; }
+.hz-spectate-info { font-size: calc(13 * var(--u)); font-weight: 700; letter-spacing: 0.06em; color: var(--hz-dim); font-variant-numeric: tabular-nums; }
+.hz-spectate-keys { display: flex; flex-wrap: wrap; justify-content: center; gap: calc(4 * var(--u)) calc(14 * var(--u)); font-size: calc(12 * var(--u)); font-weight: 700; letter-spacing: 0.04em; text-transform: none; color: var(--hz-dim); }
+.hz-spectate-keys > span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+/* Your own health and weapons are gone. */
+.is-spectator .hz-vitals, .is-spectator .hz-weapons { display: none; }
 .hz-spectate-label { font-size: calc(12 * var(--u)); font-weight: 800; letter-spacing: 0.24em; color: var(--hz-dim); }
 .hz-spectate-name { font-size: calc(22 * var(--u)); font-weight: 800; letter-spacing: 0.06em; text-transform: none; }
 

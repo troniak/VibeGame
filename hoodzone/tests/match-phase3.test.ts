@@ -112,7 +112,11 @@ function kill(m: M, next: ReturnType<typeof inputs>, a: string, victim: string, 
   teleport(m.match, victim, spot.x, spot.z - 8);
   const v = m.match.inspect(victim)!.vitals;
   v.hp = 1; v.armor = 0;
-  const out = shoot(m, next, a, m.match.inspect(victim)!.move);
+  shoot(m, next, a, m.match.inspect(victim)!.move);
+  expect(v.life).toBe('downed');
+  // Skip the bleed-out.
+  v.downedHp = 0.01;
+  const out = m.step();
   // Eliminated (or already through to a Gulag round, which resets vitals on the same tick).
   expect(m.events(a).some(e => e.type === 'kill' && e.victim === victim)).toBe(true);
   return out;

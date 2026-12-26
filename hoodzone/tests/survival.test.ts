@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BLEED_OUT_SECONDS, REVIVE_HP, REVIVE_SECONDS, type Vitals } from '../shared/src/protocol';
+import { BLEED_OUT_SECONDS, REVIVE_HP, REVIVE_SECONDS, SELF_REVIVE_CHANCE, type Vitals } from '../shared/src/protocol';
 import { HEALTH } from '../shared/src/rules';
 import {
   BLEED_RATE,
@@ -8,6 +8,7 @@ import {
   createVitals,
   eliminate,
   hit,
+  resolveSelfRevive,
   revive,
   startChannel,
   stormTick,
@@ -27,7 +28,7 @@ function downed(over: Partial<Vitals> = {}): Vitals {
 describe('createVitals', () => {
   it('matches Phase 1 starting values', () => {
     expect(createVitals()).toEqual({
-      hp: HEALTH.maxHp, armor: 0, plates: 0, medkits: 0, life: 'alive', downedHp: 0, channel: null, revivedBy: null,
+      hp: HEALTH.maxHp, armor: 0, plates: 0, medkits: 0, life: 'alive', downedHp: 0, channel: null, revivedBy: null, selfReviveUsed: false,
     });
   });
   it('returns a fresh object each call', () => {
@@ -256,6 +257,45 @@ describe('tickDowned', () => {
     const d = vitals();
     eliminate(d);
     expect(tickDowned(d, 100)).toBe(false);
+  });
+});
+
+describe('medkit revives', () => {
+  it('a medkit on a teammate needs a medkit, takes REVIVE_SECONDS and uses it up', () => {
+    expect(startChannel(vitals(), 'medkit-revive', 'mate')).toBe('No medkits');
+    const v = vitals({ medkits: 2 });
+    expect(startChannel(v, 'medkit-revive', 'mate')).toBeNull();
+    expect(v.channel).toEqual({ kind: 'medkit-revive', t: 0, total: REVIVE_SECONDS, targetId: 'mate' });
+    expect(tickChannel(v, REVIVE_SECONDS)).toBe('medkit-revive');
+    expect(v.medkits).toBe(1);
+    const mate = downed();
+    revive(mate, HEALTH.maxHp);
+    expect(mate).toMatchObject({ life: 'alive', hp: HEALTH.maxHp });
+  });
+  it('a self-revive is for downed players with a medkit and nobody helping', () => {
+    expect(startChannel(vitals({ medkits: 1 }), 'self-revive')).toEqual(expect.any(String));
+    expect(startChannel(downed(), 'self-revive')).toBe('No medkits');
+    expect(startChannel(downed({ medkits: 1, revivedBy: 'mate' }), 'self-revive')).toEqual(expect.any(String));
+    expect(startChannel(downed({ medkits: 1 }), 'self-revive')).toBeNull();
+  });
+  it('one attempt per down; a new down gives a new one', () => {
+    const v = downed({ medkits: 1 });
+    startChannel(v, 'self-revive');
+    expect(tickChannel(v, HEALTH.medkitSeconds)).toBe('self-revive');
+    expect(v).toMatchObject({ life: 'downed', medkits: 1, selfReviveUsed: true });
+    expect(startChannel(v, 'self-revive')).toEqual(expect.any(String));
+    revive(v);
+    hit(v, 999, true);
+    expect(startChannel(v, 'self-revive')).toBeNull();
+  });
+  it('succeeds below SELF_REVIVE_CHANCE (10%); a failure keeps the medkit', () => {
+    expect(SELF_REVIVE_CHANCE).toBe(0.1);
+    const lost = downed({ medkits: 1 });
+    expect(resolveSelfRevive(lost, SELF_REVIVE_CHANCE)).toBe(false);
+    expect(lost).toMatchObject({ life: 'downed', medkits: 1 });
+    const won = downed({ medkits: 1 });
+    expect(resolveSelfRevive(won, SELF_REVIVE_CHANCE - 0.001)).toBe(true);
+    expect(won).toMatchObject({ life: 'alive', hp: HEALTH.maxHp, medkits: 0 });
   });
 });
 

@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { CRAWL_SPEED, crawlRate } from '../client/src/game/character';
 import { formatClock, killFeedLine, newFeedLines, stormStatus } from '../client/src/ui/Hud';
 import { formatDamage, formatSurvival, placementText, playAgainMessage, quickPlayFallback, resultTitle, winnersLabel } from '../client/src/ui/ResultsScreen';
 import { callsignError, cleanInviteCode, countdownText, describeConfig } from '../client/src/ui/LobbyScreen';
@@ -146,8 +147,16 @@ describe('remote players', () => {
     expect(chooseClip({ life: 'alive', crouching: false }, 4, 0)).toBe('run');
     expect(chooseClip({ life: 'alive', crouching: false }, 7, 0)).toBe('sprint');
     expect(chooseClip({ life: 'alive', crouching: true }, 2, 0)).toBe('crouch');
-    expect(chooseClip({ life: 'downed', crouching: false }, 1, 0)).toBe('downed');
+    expect(chooseClip({ life: 'downed', crouching: true }, 0, 0)).toBe('downed');
+    expect(chooseClip({ life: 'downed', crouching: true }, 0.6, 0)).toBe('crawl');
     expect(chooseClip({ life: 'alive', crouching: false }, 0, -10)).toBe('fall');
+  });
+  it('crawls at the rate of the ground speed, backwards when backing up', () => {
+    expect(CRAWL_SPEED).toBeCloseTo(0.6); // what the clip is authored for
+    expect(crawlRate(0, -CRAWL_SPEED, 0)).toBeCloseTo(1); // yaw 0 looks along -z
+    expect(crawlRate(0, CRAWL_SPEED, 0)).toBeCloseTo(-1);
+    expect(crawlRate(CRAWL_SPEED / 2, 0, Math.PI / 2)).toBeCloseTo(0.5);
+    expect(crawlRate(CRAWL_SPEED, 0, 0)).toBeCloseTo(1); // sideways
   });
   it('maps yaw to a +z-facing model', () => {
     // yaw 0 faces -z: rotating +z by PI gives -z.

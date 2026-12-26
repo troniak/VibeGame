@@ -60,7 +60,10 @@ shared/src/protocol.ts        wire types shared with the client
    own space: 3 s countdown, 60 s fight (timeout: more hp + armor wins), 3 s result. The winner redeploys by parachute
    inside the safe circle. The Gulag closes (`Snapshot.gulagOpen = false`) when Circle 3 starts shrinking; anyone still
    queued is out.
-4. The match ends when at most one team is still up on the island. `MatchResult` has placement, kills, winners,
+   On the island everyone is downed at 0 HP (Solo too) and bleeds out for `BLEED_OUT_SECONDS`; only the Gulag eliminates
+   at 0 HP. `BTN.medkit` while downed is the one self-revive attempt per down (`SELF_REVIVE_CHANCE`, rolled by the
+   server; a failure keeps the medkit). Next to a downed teammate it revives them at full HP (`medkit-revive`).
+4. The match ends when at most one team is still up on the island (alive or downed). `MatchResult` has placement, kills, winners,
    `damageDealt` and `survivalSeconds`.
 
 ## Safety

@@ -242,7 +242,7 @@ describe('Match: combat rules', () => {
     expect(a.vitals.armor).toBe(150);
   });
 
-  it('Solo has no DBNO: 0 HP eliminates', () => {
+  it('Solo: 0 HP downs, and shooting a downed player finishes them', () => {
     const match = makeMatch([human('a', 0), human('b', 1), human('c', 2)]);
     const s = openSpot(match.island, match.props);
     teleport(match, 'a', s.x, s.z);
@@ -253,7 +253,17 @@ describe('Match: combat rules', () => {
     const aim = aimAt(match, 'a', match.inspect('b')!.move);
     match.pushInputs('a', [next('a', BTN.ads | BTN.fire, { ...aim, viewTick: match.tick })]);
     match.step();
-    expect(match.inspect('b')!.vitals.life).toBe('dead');
+    const b = match.inspect('b')!;
+    expect(b.vitals.life).toBe('downed');
+    b.vitals.downedHp = 1;
+    // Low shape: aim near the ground.
+    const low = aimAt(match, 'a', { x: b.move.x, y: b.move.y - 0.7, z: b.move.z });
+    for (let i = 0; i < 6; i++) { match.pushInputs('a', [next('a', BTN.ads, { ...low, viewTick: match.tick })]); match.step(); }
+    b.vitals.downedHp = 1;
+    match.pushInputs('a', [next('a', BTN.ads | BTN.fire, { ...low, viewTick: match.tick })]);
+    match.step();
+    expect(b.vitals.life).toBe('dead');
+    expect(match.inspect('a')!.kills).toBe(1);
   });
 
   it('lag compensation never rewinds past MAX_REWIND_MS', () => {

@@ -19,7 +19,7 @@ import { buildPropColliders, type PropColliders } from '../../../shared/src/coll
 import type { Island } from '../../../shared/src/island';
 import type { LootLayout } from '../../../shared/src/loot';
 import {
-  BTN, DOWNED_SPEED_SCALE, INTERP_DELAY_MS, REVIVE_RANGE, REVIVE_SECONDS,
+  BTN, DOWNED_SPEED_SCALE, INTERP_DELAY_MS, REVIVE_RANGE, REVIVE_SECONDS, SELF_REVIVE_CHANCE,
   type AirPhase, type EntitySnap, type MatchEvent, type MatchResult, type MatchStart, type MoveOptions, type PlayerInput, type Snapshot,
   type Vitals, type Zone,
 } from '../../../shared/src/protocol';
@@ -40,6 +40,7 @@ import {
   type AirHud, type PlaneClock,
 } from './airState';
 import { ShotEffects } from './effects';
+import { FlyCamera } from './flyCamera';
 import { LootManager } from './loot';
 import { clamp, damp, DEG } from './math';
 import { PlaneView } from './PlaneView';
@@ -69,6 +70,16 @@ const BAY_WALK_SECONDS = 6;
 const WIND_FOV = 14;
 /** A Space press this recent (ms) counts as the reason the parachute opened. */
 const DEPLOY_PRESS_MS = 1500;
+/** Spectating: clicks this soon (ms) after elimination are still the fight's, not a change of view. */
+const SPECTATE_CLICK_DELAY_MS = 900;
+/** The free camera starts this far above where you fell, or above the ground after the Gulag (m). */
+const FLY_RISE = 4;
+const FLY_START_HEIGHT = 60;
+/** The free camera reports its position at most this often (ms), after moving this far (m). */
+const FLY_REPORT_MS = 250;
+const FLY_REPORT_DISTANCE = 4;
+/** A followed player at least this fast (m/s) holds their weapon as if sprinting. */
+const FOLLOW_SPRINT_SPEED = 6.2;
 /** Air buttons: steering + Space only. Nothing else works airborne. */
 const AIR_BUTTONS = BTN.forward | BTN.back | BTN.left | BTN.right | BTN.jump;
 /** Must match server/src/match/Match.ts CHANNEL_SPEED (movement while plating / healing / reviving). */
@@ -104,6 +115,20 @@ export function netMoveOptions(v: Pick<Vitals, 'life' | 'channel'>, buttons: num
   if (v.life === 'downed') return { ads: false, speedScale: DOWNED_SPEED_SCALE, canSprint: false };
   const channel = v.channel !== null;
   return { ads: (buttons & BTN.ads) !== 0, speedScale: channel ? CHANNEL_SPEED : 1, canSprint: !channel };
+}
+
+/** What a player who is bleeding out can still do. mateUp: a Duos teammate is standing. */
+export function downedHint(v: Pick<Vitals, 'medkits' | 'channel' | 'selfReviveUsed' | 'revivedBy'>, mateUp: boolean): string {
+  if (v.revivedBy) return 'Hold on, your teammate is with you';
+  const chance = `${Math.round(SELF_REVIVE_CHANCE * 100)}% chance`;
+  if (v.channel?.kind === 'self-revive') return `Applying a medkit to yourself: ${chance} it works`;
+  const self = v.medkits > 0 && !v.selfReviveUsed ? `Press H to try a medkit on yourself (${chance}).` : 'Crawl to cover.';
+  return mateUp ? `${self} Your teammate can revive you` : self;
+}
+
+/** Prompt next to a downed teammate. */
+export function revivePrompt(name: string, medkits: number): string {
+  return medkits > 0 ? `[Hold F] Revive ${name} · [H] Use medkit (full HP)` : `[Hold F] Revive ${name}`;
 }
 
 export interface NetGameSessionOptions {
@@ -174,12 +199,22 @@ export class NetGameSession implements GameSessionApi {
   private lastKill: { killer: string | null; victim: string } | null = null;
   private victory: VictoryScene | null = null;
   /** Camera view of the last frame; when it changes, camShift carries the old position over and fades out. */
-  private view: 'bay' | 'third' | 'first' | 'spectate' | null = null;
+  private view: 'bay' | 'third' | 'first' | 'spectate' | 'fly' | null = null;
   private readonly camShift = new THREE.Vector3();
   private readonly lastCam = new THREE.Vector3();
   private readonly jumped = new Set<string>();
   private lastJumpPress = -Infinity;
   private shakeT = 0;
+  /** Free spectator camera, while flying it. */
+  private fly: FlyCamera | null = null;
+  private flySentAt = 0;
+  private flySentX = 0;
+  private flySentZ = 0;
+  private spectatorSince = 0;
+  /** Tick of the first snapshot with our team's placement (survival time on the results). */
+  private outTick: number | null = null;
+  /** The followed player last frame, for the speed that moves their weapon. */
+  private followed: { id: string; x: number; z: number; speed: number } | null = null;
   private readonly tmp = new THREE.Vector3();
   private readonly tmp2 = new THREE.Vector3();
   private readonly eye = new THREE.Vector3();
@@ -246,6 +281,8 @@ export class NetGameSession implements GameSessionApi {
     const zone: Zone = snap.self.zone ?? 'island';
     const zoneChanged = zone !== this.zone;
     if (zoneChanged) this.enterZone(zone, snap);
+    if (snap.self.spectator && !prev?.self.spectator) this.spectatorSince = performance.now();
+    if (snap.self.placed !== null) this.outTick ??= snap.tick;
     this.buffer.push(snap);
     this.planeClock = snap.planeT !== null && snap.planeT !== undefined ? { t: snap.planeT, time: snap.time } : null;
 
@@ -345,11 +382,14 @@ export class NetGameSession implements GameSessionApi {
       case 'down':
         this.lifeById.set(ev.victim, 'downed');
         this.pushFeed(`${this.name(ev.attacker)} downed ${this.name(ev.victim)}`);
-        if (ev.victim === this.selfId) events.onToast('You are down! Your teammate can revive you');
+        if (ev.victim === this.selfId) events.onToast('You are down and bleeding out!');
         break;
       case 'revive':
         this.lifeById.set(ev.target, 'alive');
-        if (ev.target === this.selfId) events.onToast(`${this.name(ev.reviver)} revived you`);
+        if (ev.reviver === ev.target) {
+          this.pushFeed(`${this.name(ev.target)} got back up`);
+          if (ev.target === this.selfId) events.onToast('The medkit worked! You are back up');
+        } else if (ev.target === this.selfId) events.onToast(`${this.name(ev.reviver)} revived you`);
         else if (ev.reviver === this.selfId) events.onToast(`Revived ${this.name(ev.target)}`);
         break;
       case 'hit': {
@@ -376,6 +416,7 @@ export class NetGameSession implements GameSessionApi {
         if (!shooters.has(ev.id)) {
           shooters.add(ev.id);
           const weapon = snap.entities.find(e => e.id === ev.id)?.weapon;
+          if (weapon && ev.id === snap.self.spectating && this.shownWeapon === weapon) this.viewmodel.fire(recoilFor(WEAPONS[weapon], 'worn'));
           if (weapon) events.onSound({ kind: 'fire', weapon, local: false, x: ev.from.x, y: ev.from.y, z: ev.from.z });
         }
         break;
@@ -395,6 +436,7 @@ export class NetGameSession implements GameSessionApi {
     const { input, camera, net } = this.opts;
     const snap = this.latest;
     if (!snap || this.disposed) { input.consumeMouse(); input.consumeWheel(); return; }
+    if (snap.self.spectator) { this.updateSpectator(dt, snap); return; }
     const self = snap.self;
     const alive = self.vitals.life === 'alive';
     const downed = self.vitals.life === 'downed';
@@ -464,7 +506,7 @@ export class NetGameSession implements GameSessionApi {
     } else if (alive) {
       for (const e of this.remoteView) {
         if (e.team === this.opts.start.team && e.life === 'downed' && Math.hypot(e.x - me.x, e.z - me.z) < REVIVE_RANGE) {
-          this.prompt = `[Hold F] Revive ${e.name}`;
+          this.prompt = revivePrompt(e.name, self.vitals.medkits);
           break;
         }
       }
@@ -477,6 +519,61 @@ export class NetGameSession implements GameSessionApi {
         this.prompt = target ? this.loot.promptFor(target) : null;
       }
     }
+  }
+
+  /** Eliminated: change whose view we follow, or fly. The server decides who is followed (SelfSnap.spectating). */
+  private updateSpectator(dt: number, snap: Snapshot): void {
+    const { input, net } = this.opts;
+    const { dx, dy } = input.consumeMouse();
+    input.consumeWheel();
+    this.prompt = null;
+    this.adsT = 0;
+    this.aiming = false;
+    this.bloom = 0;
+    this.fireCooldown = 0;
+
+    const clicks = performance.now() - this.spectatorSince > SPECTATE_CLICK_DELAY_MS;
+    if (input.pressed('KeyE') || (clicks && input.pressed('Mouse0'))) net.send({ t: 'spectate', view: 'next' });
+    else if (input.pressed('KeyQ') || (clicks && input.pressed('Mouse2'))) net.send({ t: 'spectate', view: 'prev' });
+    else if (snap.self.spectating && input.pressed('KeyF')) net.send({ t: 'spectate', view: 'free' });
+
+    const fly = this.fly;
+    if (!fly || snap.self.spectating) return;
+    const sens = BASE_SENS * this.settings.sensitivity;
+    this.yaw = (((this.yaw + dx * sens) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+    this.pitch = clamp(this.pitch - dy * sens * (this.settings.invertY ? -1 : 1), -89 * DEG, 89 * DEG);
+    fly.update(dt, input, this.yaw, this.pitch);
+    const now = performance.now();
+    if (now - this.flySentAt >= FLY_REPORT_MS && Math.hypot(fly.x - this.flySentX, fly.z - this.flySentZ) >= FLY_REPORT_DISTANCE) {
+      this.flySentAt = now; this.flySentX = fly.x; this.flySentZ = fly.z;
+      net.send({ t: 'spectateMove', x: fly.x, z: fly.z });
+    }
+  }
+
+  /** Start flying from the current view, or over the safe zone when there is none on the island (after the Gulag). */
+  private startFlying(snap: Snapshot): FlyCamera {
+    const island = this.opts.island, cam = this.opts.camera;
+    if (this.view === null) {
+      const { x, z } = snap.storm;
+      this.pitch = -25 * DEG;
+      this.fly = new FlyCamera(island, x, Math.max(0, island.heightAt(x, z)) + FLY_START_HEIGHT, z);
+    } else {
+      if (this.view === 'spectate') { this.yaw = -cam.rotation.y; this.pitch = cam.rotation.x; }
+      this.fly = new FlyCamera(island, this.lastCam.x, this.lastCam.y + (this.view === 'spectate' ? 0 : FLY_RISE), this.lastCam.z);
+    }
+    // Always report the first position.
+    this.flySentAt = 0; this.flySentX = this.flySentZ = Infinity;
+    return this.fly;
+  }
+
+  /** Horizontal speed (m/s) of the player we follow, smoothed. */
+  private followSpeed(e: EntitySnap | undefined, dt: number): number {
+    if (!e) { this.followed = null; return 0; }
+    const f = this.followed;
+    if (!f || f.id !== e.id) { this.followed = { id: e.id, x: e.x, z: e.z, speed: 0 }; return 0; }
+    if (dt > 0) f.speed = damp(f.speed, Math.min(12, Math.hypot(e.x - f.x, e.z - f.z) / dt), 10, dt);
+    f.x = e.x; f.z = e.z;
+    return f.speed;
   }
 
   /** Immediate, cosmetic feedback; the server decides hits. */
@@ -564,12 +661,16 @@ export class NetGameSession implements GameSessionApi {
     this.viewTick = sample.viewTick;
     this.remoteView = sample.entities.filter(e => e.id !== this.selfId);
     const snap = this.latest;
+    const spectator = snap?.self.spectator ?? false;
     const spectating = snap?.self.spectating ?? null;
     const watched = spectating ? this.remoteView.find(e => e.id === spectating) : undefined;
     const st = this.predictor.state;
-    const air = this.air;
+    const watchedSpeed = this.followSpeed(watched, dt);
+    const air = spectator ? null : this.air;
     const me = this.selfEntity();
-    // The spectate camera sits in the watched teammate's head: don't draw their body around it. Your own body is
+    this.remotes.showAllNames = spectator;
+    if (!spectator || spectating) this.fly = null;
+    // The spectate camera sits in the watched player's head: don't draw their body around it. Your own body is
     // only drawn while airborne, when the camera is behind it.
     const drawn = watched ? this.remoteView.filter(e => e !== watched) : this.remoteView;
     this.remotes.update(!watched && me && (air === 'freefall' || air === 'parachute') ? [...drawn, me] : drawn, dt, camera);
@@ -590,10 +691,17 @@ export class NetGameSession implements GameSessionApi {
 
     camera.rotation.order = 'YXZ';
     let wind = 0;
-    const view = watched ? 'spectate' : riding ? 'bay' : air ? 'third' : 'first';
+    const view = spectating ? 'spectate' : spectator ? 'fly' : riding ? 'bay' : air ? 'third' : 'first';
     if (watched) {
-      camera.position.set(watched.x, watched.y + (watched.crouching ? 1.1 : 1.65), watched.z);
+      camera.position.set(watched.x, watched.y + (watched.life === 'downed' ? 0.6 : watched.crouching ? 1.1 : 1.65), watched.z);
       camera.rotation.set(watched.pitch, -watched.yaw, 0);
+    } else if (spectating) {
+      // Just switched to someone far away: hold the view for the moment it takes them to arrive.
+      camera.position.copy(this.lastCam);
+    } else if (spectator && snap) {
+      const fly = this.fly ?? this.startFlying(snap);
+      camera.position.set(fly.x, fly.y, fly.z);
+      camera.rotation.set(this.pitch, -this.yaw, 0);
     } else if (riding) {
       // Standing in the cargo bay (or at our own position, if the plane is already gone).
       if (this.planePos) this.plane.bayEye(route && t !== null ? 1 - (route.doorsOpen + 1 - t) / BAY_WALK_SECONDS : 1, camera.position);
@@ -633,10 +741,11 @@ export class NetGameSession implements GameSessionApi {
     camera.position.add(this.camShift);
     this.lastCam.copy(camera.position);
 
-    // Viewmodel: the active weapon while alive on foot, nothing while airborne, downed, dead or spectating.
+    // Viewmodel: the active weapon while alive on foot, nothing while airborne, downed or dead.
     const self = snap?.self;
     const active = self && self.vitals.life === 'alive' && !watched && !air ? self.slots[this.slot] : null;
-    const weapon = active ? active.weapon : null;
+    // Following someone on foot: the gun they hold.
+    const weapon = watched ? (watched.life === 'alive' && !watched.air ? watched.weapon : null) : active ? active.weapon : null;
     if (weapon !== this.shownWeapon) { this.viewmodel.setWeapon(weapon); this.shownWeapon = weapon; }
 
     const hip = this.settings.fov;
@@ -654,7 +763,9 @@ export class NetGameSession implements GameSessionApi {
     }
     this.viewmodel.update(dt, {
       adsT: this.adsT, reload: self?.reload ?? null, cycle,
-      speed: Math.hypot(st.vx, st.vz), grounded: st.grounded, sprinting: st.sprinting, crouching: st.crouching,
+      ...(watched
+        ? { speed: watchedSpeed, grounded: true, sprinting: watchedSpeed > FOLLOW_SPRINT_SPEED, crouching: watched.crouching }
+        : { speed: Math.hypot(st.vx, st.vz), grounded: st.grounded, sprinting: st.sprinting, crouching: st.crouching }),
       lookDx: this.lookDx, lookDy: this.lookDy,
     });
     this.lookDx = this.lookDy = 0;
@@ -713,10 +824,11 @@ export class NetGameSession implements GameSessionApi {
       });
     const storm = snap.storm;
     const watched = self.spectating ? this.remoteView.find(e => e.id === self.spectating) : undefined;
-    const air = watched ? null : this.airState();
+    const fly = self.spectator && !self.spectating ? this.fly : null;
+    const air = self.spectator ? null : this.airState();
     const plane = air?.phase === 'plane' ? this.planePos : null;
-    const px = watched ? watched.x : plane ? plane.x : st.x, pz = watched ? watched.z : plane ? plane.z : st.z;
-    const channelLabel = v.channel ? (v.channel.kind === 'plate' ? 'Applying plate' : v.channel.kind === 'medkit' ? 'Using medkit' : `Reviving ${this.name(v.channel.targetId)}`) : '';
+    const px = watched ? watched.x : fly ? fly.x : plane ? plane.x : st.x, pz = watched ? watched.z : fly ? fly.z : plane ? plane.z : st.z;
+    const channelLabel = v.channel ? (v.channel.kind === 'plate' ? 'Applying plate' : v.channel.kind === 'medkit' ? 'Using medkit' : v.channel.kind === 'self-revive' ? 'Applying medkit' : `Reviving ${this.name(v.channel.targetId)}`) : '';
     const inGulag = this.zone === 'gulag';
     return {
       ...base,
@@ -734,11 +846,18 @@ export class NetGameSession implements GameSessionApi {
       spread: def && !air ? currentSpread(def, this.adsT > 0.5, this.bloom, Math.hypot(st.vx, st.vz) > 5, !st.grounded) : 0,
       x: px, z: pz,
       yaw: watched ? watched.yaw : this.yaw,
-      storm: inGulag ? undefined : { ...storm, inStorm: inStorm(storm, px, pz) && !air },
+      storm: inGulag ? undefined : { ...storm, inStorm: inStorm(storm, px, pz) && !air && !fly },
       downed: v.life === 'downed'
-        ? { bleed: v.downedHp / 100, revive: v.revivedBy ? Math.min(1, this.reviveT / REVIVE_SECONDS) : null }
+        ? { bleed: v.downedHp / 100, revive: v.revivedBy ? Math.min(1, this.reviveT / REVIVE_SECONDS) : null, hint: downedHint(v, mates.some(m => m.life === 'alive')) }
         : null,
-      spectating: watched ? watched.name : null,
+      spectating: self.spectator ? {
+        target: self.spectating ? {
+          name: watched?.name ?? this.name(self.spectating),
+          kind: this.teams.get(self.spectating) === myTeam ? 'teammate' : this.opts.start.players.find(p => p.id === self.spectating)?.bot ? 'bot' : 'player',
+          hp: watched?.hp ?? null, armor: watched?.armor ?? null, downed: watched?.life === 'downed',
+        } : null,
+        results: self.placed !== null,
+      } : null,
       killFeed: [...this.killFeed],
       squad: this.opts.start.config.mode === 'duos' ? squad : [],
       teammates: inGulag ? [] : mates.filter(m => m.life !== 'dead').map(m => ({ x: m.x, z: m.z, name: m.name })),
@@ -747,7 +866,7 @@ export class NetGameSession implements GameSessionApi {
       zone: this.zone,
       gulag: self.gulag ?? null,
       gulagOpen: this.opts.start.config.gulag ? snap.gulagOpen : undefined,
-      surface: air || watched ? undefined : floorAt(this.island, this.props, st.x, st.y, st.z).surface,
+      surface: air || self.spectator ? undefined : floorAt(this.island, this.props, st.x, st.y, st.z).surface,
     };
   }
 
@@ -762,20 +881,16 @@ export class NetGameSession implements GameSessionApi {
   applySettings(s: Settings): void { this.settings = s; }
 
   /**
-   * Out of the match with nobody left to spectate (Solo, or the whole squad is gone), as a provisional
-   * result: the server only sends matchEnd when the match finishes, which can be many minutes later.
-   * Placement = teams still alive + 1. Null while alive, downed, spectating a teammate, or still in the
-   * Gulag (queued, fighting, or on the result banner: a win redeploys you).
+   * Out of the match with nobody left on our team, as a provisional result to look at while spectating: the
+   * server only sends matchEnd when the match finishes, which can be many minutes later. Null while anyone on
+   * the team is still up or in the Gulag.
    */
   eliminatedResult(): MatchResult | null {
     const snap = this.latest;
-    if (!snap || snap.self.vitals.life !== 'dead' || snap.self.spectating) return null;
-    if (snap.self.gulag) return null;
-    // Just eliminated with the Gulag still open: the server queues us within a tick, so wait for it.
-    if (this.opts.start.config.gulag && snap.gulagOpen && !this.gulagUsed && this.zone === 'island') return null;
+    if (!snap || !snap.self.spectator || snap.self.placed === null) return null;
     return {
-      placement: snap.teamsAlive + 1, kills: snap.self.kills, winners: [], winnerNames: [],
-      damageDealt: snap.self.damageDealt ?? 0, survivalSeconds: snap.tick / this.opts.start.tickRate,
+      placement: snap.self.placed, kills: snap.self.kills, winners: [], winnerNames: [],
+      damageDealt: snap.self.damageDealt ?? 0, survivalSeconds: (this.outTick ?? snap.tick) / this.opts.start.tickRate,
     };
   }
 

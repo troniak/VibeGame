@@ -89,7 +89,7 @@ def main():
     ap.add_argument('--out', required=True)
     ap.add_argument('--dir', default=ASSETS)
     ap.add_argument('--only', help='comma list of model paths under models/ without .glb')
-    ap.add_argument('--clips', default='idle,run,crouch,parachute,downed,death@30')
+    ap.add_argument('--clips', default='idle,run,crouch,parachute,downed,crawl,death@30')
     ap.add_argument('--res', type=int, default=420)
     ap.add_argument('--pad', type=float, default=1.15, help='camera framing (smaller = closer)')
     args = ap.parse_args(argv)

@@ -1,18 +1,35 @@
 /**
  * An animated operator: a SkeletonUtils clone of the `character:operator` model with its own
  * AnimationMixer and a small cross-fading state machine over the named clips (idle, run, sprint,
- * crouch, jump, fall, parachute, downed, death). A weapon can be held in the right hand.
+ * crouch, jump, fall, parachute, downed, crawl, death). A weapon can be held in the right hand.
  *
  * Works with the generated operator (tools/assets/hz/character.py) and with Mixamo characters
- * packed by tools/assets/pack_mixamo.py. Clips that are missing fall back to `idle`; a model
+ * packed by tools/assets/pack_mixamo.py. Clips that are missing fall back to `idle` (`crawl` to `downed` first); a model
  * without clips (the procedural fallback) simply stays still.
  */
 import * as THREE from 'three';
 import type { AssetManagerApi } from '../types';
+import { CROUCH_SPEED } from '../../../shared/src/movement';
+import { DOWNED_SPEED_SCALE } from '../../../shared/src/protocol';
 import { CHARACTER_CLIPS, type CharacterClip } from '../assets/keys';
 
 const ONE_SHOT: ReadonlySet<CharacterClip> = new Set(['jump', 'death']);
 const HAND_RE = /RightHand$/;
+/** Ground speed (m/s) at which the crawl clip's planted hands don't slide (CRAWL_SPEED in tools/assets/hz/character.py). */
+export const CRAWL_SPEED = CROUCH_SPEED * DOWNED_SPEED_SCALE;
+/** Slower than this a downed player rests in the `downed` pose. */
+const CRAWL_MIN = 0.12;
+
+export function downedClip(speed: number): 'crawl' | 'downed' {
+  return speed > CRAWL_MIN ? 'crawl' : 'downed';
+}
+
+/** Playback rate of the crawl for a velocity (world m/s) and look yaw: matches the ground speed, reversed when backing up. */
+export function crawlRate(vx: number, vz: number, yaw: number): number {
+  const forward = vx * Math.sin(yaw) - vz * Math.cos(yaw);
+  const speed = Math.hypot(vx, vz);
+  return (forward < -0.3 * speed ? -1 : 1) * Math.min(1.5, speed / CRAWL_SPEED);
+}
 
 export class CharacterRig {
   readonly root: THREE.Object3D;
@@ -47,13 +64,19 @@ export class CharacterRig {
   /** Cross-fade to a clip (no-op if it is already playing). One-shot clips restart. */
   play(state: CharacterClip, fade = 0.2): void {
     if (!this.mixer || (state === this.currentState && !ONE_SHOT.has(state))) return;
-    const next = this.actions.get(state) ?? this.actions.get('idle');
+    const next = this.actions.get(state) ?? (state === 'crawl' ? this.actions.get('downed') : undefined) ?? this.actions.get('idle');
     if (!next) return;
     this.currentState = state;
+    if (next === this.current && !ONE_SHOT.has(state)) return; // two states sharing a fallback clip
     next.reset().setEffectiveWeight(1).play();
     if (this.current && this.current !== next && fade > 0) this.current.crossFadeTo(next, fade, false);
     else if (this.current && this.current !== next) this.current.stop();
     this.current = next;
+  }
+
+  /** Playback rate of the crawl clip (see crawlRate); 1 = as authored. */
+  setCrawlRate(rate: number): void {
+    this.actions.get('crawl')?.setEffectiveTimeScale(rate);
   }
 
   /** Put a weapon model (from assets.create) in the right hand, replacing any held weapon. */

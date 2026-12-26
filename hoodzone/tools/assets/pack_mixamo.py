@@ -4,7 +4,7 @@ Pack a Mixamo character and its animation clips into one multi-clip glb:
 
 Put these in tools/assets/mixamo/ (they are not committed: check each asset's licence):
     character.fbx      the skinned character in T-pose ("FBX Binary", "With Skin")
-    idle.fbx run.fbx sprint.fbx crouch.fbx jump.fbx fall.fbx parachute.fbx downed.fbx death.fbx
+    idle.fbx run.fbx sprint.fbx crouch.fbx jump.fbx fall.fbx parachute.fbx downed.fbx crawl.fbx death.fbx
                        one clip each, "Without Skin", ideally with "In Place" ticked
 A missing clip is skipped (the game falls back to idle for it). Extra *.fbx files become extra
 clips named after the file.

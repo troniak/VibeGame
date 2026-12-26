@@ -4,7 +4,7 @@
  */
 import type { Island } from '../../shared/src/island';
 import type {
-  LobbyConfig, LobbySummary, LobbyView, MatchResult, MatchStart, Mode, MoveState, PlaneRoute, PlayerInput, Snapshot, StormView,
+  LobbyConfig, LobbySummary, LobbyView, MatchResult, MatchStart, Mode, MoveState, PlaneRoute, PlayerInput, Snapshot, SpectateView, StormView,
   Vitals, Zone,
 } from '../../shared/src/protocol';
 import type { FloorLoot, LootContainer } from '../../shared/src/loot';
@@ -127,6 +127,10 @@ export interface MatchApi {
   startFor(playerId: string): MatchStart;
   /** Queue inputs from a human (bad/out-of-order/huge batches are dropped; at most ~10 per tick applied). */
   pushInputs(playerId: string, inputs: PlayerInput[]): void;
+  /** An eliminated human picks who to watch, or the free camera. Ignored for anyone still in the match. */
+  spectate(playerId: string, view: SpectateView): void;
+  /** An eliminated human's free camera moved. Ignored while they follow a player. */
+  moveSpectator(playerId: string, x: number, z: number): void;
   /** A human disconnected or left: they stand still and can be killed; counts as eliminated after 60 s. */
   disconnect(playerId: string): void;
   /** Advance exactly one fixed tick (TICK_SECONDS). */

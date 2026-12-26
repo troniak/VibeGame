@@ -234,8 +234,13 @@ export class Hud implements HudApi {
   private readonly downedRevive: Cell<string>;
   private readonly downedReviving: Cell<boolean>;
   private readonly downedLabel: Cell<string>;
+  private readonly downedHint: Cell<string>;
   private readonly specShown: Cell<boolean>;
   private readonly specName: Cell<string>;
+  private readonly specLabel: Cell<string>;
+  private readonly specInfo: Cell<string>;
+  private readonly specKeys: Cell<string>;
+  private readonly isSpectator: Cell<boolean>;
 
   // ---- Phase 3
   private readonly airShown: Cell<boolean>;
@@ -488,7 +493,9 @@ export class Hud implements HudApi {
     const revFill = el('div', 'hz-downed-fill');
     const revLabel = el('span', 'hz-downed-label', 'Bleeding out');
     rev.append(revFill);
-    dn.append(revLabel, bleed, rev, el('div', 'hz-downed-hint', 'Crawl to cover. A teammate can revive you (hold F / E)'));
+    const hint = el('div', 'hz-downed-hint');
+    dn.append(revLabel, bleed, rev, hint);
+    this.downedHint = text(hint);
     this.downedShown = shown(dn);
     this.downedShown.set(false);
     this.downedBleed = style(bleedFill, '--v');
@@ -557,8 +564,19 @@ export class Hud implements HudApi {
 
     // ---- spectating banner
     const spec = el('div', 'hz-spectate');
+    const specLabel = el('span', 'hz-spectate-label', '');
     const specName = el('b', 'hz-spectate-name', '');
-    spec.append(el('span', 'hz-spectate-label', 'Spectating'), specName);
+    const specInfo = el('span', 'hz-spectate-info', '');
+    const specHead = el('div', 'hz-spectate-head');
+    specHead.append(specLabel, specName, specInfo);
+    const specKeys = el('div', 'hz-spectate-keys');
+    spec.append(specHead, specKeys);
+    this.specLabel = text(specLabel);
+    this.specInfo = text(specInfo);
+    this.specKeys = new Cell<string>(v => {
+      specKeys.replaceChildren(...v.split('|').map(k => { const e = el('span'); renderPrompt(e, k); return e; }));
+    });
+    this.isSpectator = cls(this.el, 'is-spectator');
     this.specShown = shown(spec);
     this.specShown.set(false);
     this.specName = text(specName);
@@ -674,8 +692,8 @@ export class Hud implements HudApi {
       this.airTimerShown.set(plane);
       if (plane) this.airTimer.set(planeTimerText(air.doorsIn, air.ejectIn));
     }
-    // The crosshair means nothing in the air.
-    this.crosshair.hidden = !!air;
+    // The crosshair means nothing in the air or on a free camera.
+    this.crosshair.hidden = !!air || (!!s.spectating && !s.spectating.target);
 
     const inGulag = s.zone === 'gulag';
     this.inGulag.set(inGulag);
@@ -732,11 +750,19 @@ export class Hud implements HudApi {
       this.downedReviving.set(reviving);
       this.downedRevive.set(Math.max(0, Math.min(1, d.revive ?? 0)).toFixed(3));
       this.downedLabel.set(reviving ? 'Being revived' : 'Bleeding out');
+      this.downedHint.set(d.hint);
     }
 
     const spec = s.spectating ?? null;
     this.specShown.set(!!spec);
-    if (spec) this.specName.set(spec);
+    this.isSpectator.set(!!spec);
+    if (spec) {
+      const b = spectatorBanner(spec);
+      this.specLabel.set(b.label);
+      this.specName.set(b.name);
+      this.specInfo.set(b.info);
+      this.specKeys.set(b.keys.join('|'));
+    }
   }
 
   private updateFeed(lines: string[]): void {
@@ -1005,6 +1031,23 @@ export class Hud implements HudApi {
   setVisible(v: boolean): void {
     this.visible.set(v);
   }
+}
+
+/** Spectator banner: whose view this is, their health when known, and the controls ("[key] action"). */
+export function spectatorBanner(s: NonNullable<HudState['spectating']>): { label: string; name: string; info: string; keys: string[] } {
+  const results = s.results ? ['[R] Results / leave'] : [];
+  const t = s.target;
+  if (!t) {
+    return {
+      label: 'Spectating', name: 'Free camera', info: '',
+      keys: ['[WASD] Fly', '[Space] Up', '[C] Down', '[Shift] Faster', '[Click] Watch a player', ...results],
+    };
+  }
+  const info: string[] = [];
+  if (t.kind !== 'player') info.push(t.kind === 'bot' ? 'Bot' : 'Teammate');
+  if (t.downed) info.push('Downed');
+  else if (t.hp !== null) info.push(`${Math.ceil(t.hp)} HP`, `${Math.ceil(t.armor ?? 0)} armor`);
+  return { label: 'Spectating', name: t.name, info: info.join(' · '), keys: ['[Click] Next', '[Right-click] Previous', '[F] Fly around', ...results] };
 }
 
 /** Renders "[F] Pick up X" with the bracketed key as a keycap. */

@@ -111,7 +111,8 @@ export function selfCues(prev: SelfSnap, next: SelfSnap): SoundCue[] {
     if (w) out.push({ kind: 'reload', weapon: w });
   }
   if (nv.plates < pv.plates && nv.armor > pv.armor) out.push({ kind: 'plate' });
-  if (nv.medkits < pv.medkits && nv.hp > pv.hp) out.push({ kind: 'medkit' });
+  // Used on yourself, or on a downed teammate (your own HP doesn't change).
+  if (nv.medkits < pv.medkits && (nv.hp > pv.hp || (nv.life === 'alive' && pv.channel?.kind === 'medkit-revive'))) out.push({ kind: 'medkit' });
   const gainedWeapon = next.slots.some((s, i) => s !== null && (prev.slots[i] === null || prev.slots[i]!.weapon !== s.weapon || prev.slots[i]!.rarity !== s.rarity));
   if (nv.plates > pv.plates || nv.medkits > pv.medkits || ammoTotal(next) > ammoTotal(prev) || gainedWeapon) out.push({ kind: 'pickup' });
   return out;

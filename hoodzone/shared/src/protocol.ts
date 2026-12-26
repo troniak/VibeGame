@@ -32,8 +32,11 @@ export const INTERP_DELAY_MS = 100;
 /** Lag compensation rewinds at most this far (ms). */
 export const MAX_REWIND_MS = 250;
 export const DEFAULT_PORT = 5181;
-/** 2: enterable buildings and world props changed island generation, so older clients must reload. */
-export const PROTOCOL_VERSION = 2;
+/**
+ * 2: enterable buildings and world props changed island generation, so older clients must reload.
+ * 3: eliminated players get a spectator camera (SelfSnap.spectator / placed, 'spectate' messages).
+ */
+export const PROTOCOL_VERSION = 3;
 
 // ---------- Identity ----------
 /** Callsigns: 3–16 chars of letters, digits, space, _ or -. Ids: 16–64 chars [A-Za-z0-9_-]. */
@@ -100,7 +103,7 @@ export const BTN = {
   interact: 1 << 10,
   /** X / 4 (held to keep plating). */
   plate: 1 << 11,
-  /** H / 5. */
+  /** H / 5: heal yourself, or a downed teammate in range. While downed: the one self-revive attempt. */
   medkit: 1 << 12,
 } as const;
 /*
@@ -248,7 +251,11 @@ export interface StormView {
 
 // ---------- Survival (shared/src/survival.ts) ----------
 export type LifeState = 'alive' | 'downed' | 'dead';
-export type ChannelKind = 'plate' | 'medkit' | 'revive';
+/**
+ * 'revive' = bare hands (hold interact), 'medkit-revive' = a medkit used on a downed teammate (full HP),
+ * 'self-revive' = a downed player's one try at using a medkit on themselves (SELF_REVIVE_CHANCE).
+ */
+export type ChannelKind = 'plate' | 'medkit' | 'revive' | 'medkit-revive' | 'self-revive';
 export interface Vitals {
   hp: number;
   armor: number;
@@ -260,11 +267,15 @@ export interface Vitals {
   channel: { kind: ChannelKind; t: number; total: number; targetId: string | null } | null;
   /** Downed only: id of the teammate currently reviving this player. */
   revivedBy: string | null;
+  /** Downed only: the self-revive attempt of this down has been spent. Reset each time the player goes down. */
+  selfReviveUsed: boolean;
 }
 export const BLEED_OUT_SECONDS = 30;
 export const REVIVE_SECONDS = 5;
 export const REVIVE_RANGE = 2.2;
 export const REVIVE_HP = 30;
+/** Chance that a downed player's medkit works on themselves (one attempt per down, rolled by the server). */
+export const SELF_REVIVE_CHANCE = 0.1;
 export const DOWNED_SPEED_SCALE = 0.25;
 /*
  * survival.ts exports:
@@ -275,7 +286,7 @@ export const DOWNED_SPEED_SCALE = 0.25;
  *   hit(v: Vitals, amount: number, canBeDowned: boolean): DamageKind   // armor first; at 0 hp → 'down' (if canBeDowned) or 'kill'
  *   stormTick(v: Vitals, dps: number, dt: number, canBeDowned: boolean): DamageKind | null   // HP only
  *   tickDowned(v: Vitals, dt: number): boolean   // true when bled out (life becomes 'dead')
- *   revive(v: Vitals): void   // downed → alive at REVIVE_HP, 0 armor
+ *   revive(v: Vitals, hp = REVIVE_HP): void   // downed → alive at hp, 0 armor (medkit revives: full hp)
  *   eliminate(v: Vitals): void
  */
 
@@ -364,7 +375,7 @@ export interface GulagSelf {
  *     clear(): string[];   // everyone still queued (the Gulag closed)
  *   }
  * Rules (server/src/match): only humans go to the Gulag, once per match, when config.gulag is on, the Gulag is
- * open and they are fully eliminated (Duos: dead, not downed). A queued/fighting player's team is still in the
+ * open and they are fully eliminated (dead, not downed). A queued/fighting player's team is still in the
  * match for placement, but the match ends as soon as ≤ 1 team has anyone alive on the island; anyone left in
  * the Gulag then is placed with their team. The winner redeploys with createRedeployMove over a random land
  * point inside the current safe circle, keeping the Gulag loadout. Fall-back bots (ids 'gulag-bot-<n>') exist
@@ -385,7 +396,7 @@ export interface EntitySnap {
   rarity: RarityId | null;
   /** Fired this tick (for muzzle flash / tracer on remotes). */
   fired: boolean;
-  /** Teammates only (else null): hp / armor / downedHp for the squad HUD. */
+  /** Teammates and the player you are spectating (else null): hp / armor / downedHp for the HUD. */
   hp: number | null; armor: number | null; downedHp: number | null;
   /** Phase 3: airborne state for remotes (freefall pose / parachute model). Players aboard the plane are not sent. */
   air: AirPhase | null;
@@ -405,8 +416,12 @@ export interface SelfSnap {
   /** 0–1 while reloading, else null. */
   reload: number | null;
   kills: number;
-  /** Who this player is watching after elimination (a surviving teammate), else null. */
+  /** Eliminated for good: free to watch the match (not set in the Gulag, where a win redeploys you). */
+  spectator: boolean;
+  /** Spectators: the player (human or bot) whose view is followed, or null while flying the free camera. */
   spectating: string | null;
+  /** Your team's placement once everyone on it is out, else null. */
+  placed: number | null;
   /** Phase 3: which Island this player is in. Entities, shots and loot in the snapshot are for this zone only. */
   zone: Zone;
   /** Phase 3: Gulag status while queued / in the arena / on the result banner, else null. */
@@ -494,7 +509,13 @@ export type ClientMessage =
   | { t: 'startLobby' }
   | { t: 'leaveLobby' }
   | { t: 'input'; inputs: PlayerInput[] }
+  /** Spectators: follow the next / previous player still on the island, or fly freely from here. */
+  | { t: 'spectate'; view: SpectateView }
+  /** Spectators flying freely: where the camera is, so the server sends the players around it. */
+  | { t: 'spectateMove'; x: number; z: number }
   | { t: 'leaveMatch' };
+
+export type SpectateView = 'next' | 'prev' | 'free';
 
 export type ErrorCode = 'bad-message' | 'bad-hello' | 'version' | 'not-found' | 'full' | 'not-host' | 'in-match' | 'not-in-lobby' | 'rate-limit';
 

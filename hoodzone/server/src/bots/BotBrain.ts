@@ -21,7 +21,7 @@
  *                The current target is kept unless another is much closer (no reaction reset ping-pong).
  *                Never fires with a teammate in the line of fire.
  *   storm      → outside the current safe zone: sprint toward the next centre (still shooting back).
- *   revive     → a downed teammate within 60 m: walk next to them and hold interact.
+ *   revive     → a downed teammate within 60 m: walk next to them and use a medkit on them, or hold interact without one.
  *   sustain    → no enemy seen for 3 s: medkit when hp < 60, plate when armor < 150 (buttons held).
  *                Reload when the mag is low and nothing is around.
  *   rotate     → outside the next circle (with margin), or the shrink is nearly done: path to the next centre.
@@ -306,8 +306,10 @@ class Bot implements DebuggableBotBrain {
 
   // ---------------------------------------------------------------- downed
   private downed(view: BotView): number {
-    const m = view.self.move;
+    const m = view.self.move, v = view.self.vitals;
     this.resetCombat();
+    // One try at a medkit (pressed on alternate ticks: the match acts on the press, not the hold).
+    const heal = v.medkits > 0 && !v.selfReviveUsed && !v.channel && !v.revivedBy && view.tick % 2 === 0 ? BTN.medkit : 0;
     const mates = view.players.filter(p => p.team === view.self.team && p.life === 'alive');
     let goal: { x: number; z: number } | null = null;
     if (mates.length) {
@@ -323,8 +325,8 @@ class Bot implements DebuggableBotBrain {
         goal = { x: m.x + d.x * 10, z: m.z + d.z * 10 };
       }
     }
-    if (!goal) { this.resetProgress(view); return 0; }
-    return this.navigate(view, goal.x, goal.z, false);
+    if (!goal) { this.resetProgress(view); return heal; }
+    return heal | this.navigate(view, goal.x, goal.z, false);
   }
 
   // ---------------------------------------------------------------- alive
@@ -401,13 +403,16 @@ class Bot implements DebuggableBotBrain {
 
     // --- Revive
     const downedMate = this.downedMate(view);
-    if (downedMate && (!channel || channel.kind === 'revive')) {
+    if (downedMate && (!channel || channel.targetId)) {
       this.state = 'revive';
       const d = Math.hypot(downedMate.x - m.x, downedMate.z - m.z);
       if (d <= REVIVE_RANGE - 0.6 && Math.abs(downedMate.y - m.y) < 1.5) {
         this.resetProgress(view);
         this.lookAt(view, downedMate.x, downedMate.y + 0.3, downedMate.z, 720);
-        return (buttons & ~(BTN.plate | BTN.medkit)) | BTN.interact;
+        const rest = buttons & ~(BTN.plate | BTN.medkit);
+        if (channel?.kind === 'medkit-revive') return rest;
+        if (self.vitals.medkits > 0) return view.tick % 2 === 0 ? rest | BTN.medkit : rest;
+        return rest | BTN.interact;
       }
       return (buttons & ~(BTN.plate | BTN.medkit)) | this.navigate(view, downedMate.x, downedMate.z, true, downedMate.y);
     }

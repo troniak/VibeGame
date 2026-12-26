@@ -4,7 +4,7 @@ An original browser 3D first-person battle royale set on **Kestrel Isle**. It's 
 
 **Phase 1: a single-player practice island.** It has the full terrain, 16 named locations, 7 weapons in 5 rarities, floor loot, crates and caches, training dummies, the HUD, a minimap and full map, and a live settings menu.
 
-**Phase 2: online matches.** An authoritative Node.js WebSocket server runs matches at 30 Hz. The client predicts its own movement and reconciles with the server, smooths other players' movement, and hits are lag-compensated. There's a guest callsign, Quick Play (Solo or Duos, launching 30 s after the first player joins, with bots filling empty seats) and custom lobbies (Solo or Duos, 10/25/40 players, bots on or off, 4 storm speeds, Gulag flag, public or a 6-character invite code). Server-side bots drop at named locations, loot, move ahead of the storm and fight. The storm has 8 shrinking circles with a purple wall and HP-only damage. Duos players are downed instead of eliminated, bleed out, can be revived with F, and can spectate their teammate after elimination.
+**Phase 2: online matches.** An authoritative Node.js WebSocket server runs matches at 30 Hz. The client predicts its own movement and reconciles with the server, smooths other players' movement, and hits are lag-compensated. There's a guest callsign, Quick Play (Solo or Duos, launching 30 s after the first player joins, with bots filling empty seats) and custom lobbies (Solo or Duos, 10/25/40 players, bots on or off, 4 storm speeds, Gulag flag, public or a 6-character invite code). Server-side bots drop at named locations, loot, move ahead of the storm and fight. The storm has 8 shrinking circles with a purple wall and HP-only damage. At 0 HP on the island you go down instead of out, in Solo and Duos: you bleed out over 30 s (faster if shot) and can crawl. With a medkit you get one try per down at using it on yourself (H, 4.5 s, 10% chance; a failed try keeps the medkit). A Duos teammate can revive you with F (30 HP) or with a medkit (H, full HP), and you follow them after elimination (see Spectating below).
 
 **Phase 3: the drop, the Gulag, results and sound.** Every online match starts aboard a transport plane that flies a random line across Kestrel Isle. Press Space once the doors open to jump, steer and dive in freefall, and press Space again to open the parachute (it opens by itself about 90 m above the ground; landings never cause fall damage). Anyone still aboard is pushed out before the plane leaves the island. With the Gulag on (always on in Quick Play), your first elimination sends you to a walled 1v1 arena. You fight another eliminated player, or a stand-in bot after about 8 s, with an identical random loadout. The winner redeploys by parachute inside the safe circle. The Gulag closes when Circle 3 starts shrinking. The results screen shows placement (Victory for the winning team), kills, damage dealt and time survived, with Play Again and Return to Lobby. All sound is generated in the browser with Web Audio: gunshots per weapon, footsteps, hits, the storm, the plane, wind and Gulag cues.
 
@@ -44,10 +44,21 @@ URL options: `?seed=12` builds a different island, `?size=1500` builds a 1.5 km 
 | F or E | Pick up / open crate |
 | Q, 1, 2, wheel | Swap weapons |
 | X or 4 | Apply armor plate |
-| H or 5 | Use medkit |
+| H or 5 | Use medkit. Next to a downed teammate: revive them with it. While downed: try it on yourself |
 | MMB | Ping where you're looking |
 | M | Full map (click to ping) |
 | Esc | Pause and settings |
+
+### Spectating
+
+Once you are eliminated for good (after the Gulag, when it is open) you switch to spectator view. In Duos you follow your teammate while they are up; otherwise you start on a free camera where you fell. You can follow any player still on the island, bots included; if they are eliminated, the view moves on to someone else.
+
+| Key | Action |
+| --- | --- |
+| LMB / RMB (or E / Q) | Watch the next / previous player |
+| F | Leave their view and fly freely |
+| WASD, mouse, Space / C, Shift | Free camera: fly, look, up / down, faster |
+| R | Once your whole squad is out: results so far, with Play again, leave or Keep spectating |
 
 ## Layout
 

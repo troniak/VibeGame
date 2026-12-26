@@ -7,6 +7,8 @@ export interface ResultsOptions {
   onPlayAgain(): void;
   /** Back to the lobby screen. */
   onLobby(): void;
+  /** Provisional results: close them and go back to spectating. */
+  onSpectate?(): void;
   lobbyLabel?: string;
   /** Teams (squads in Duos, players in Solo) that started the match, for "#3 of 12 teams". */
   teams?: number;
@@ -144,6 +146,13 @@ export class ResultsScreen {
     lobby.id = 'hz-return-lobby';
     lobby.addEventListener('click', () => { this.hide(); opts.onLobby(); });
     actions.append(again, lobby);
+    if (opts.provisional && opts.onSpectate) {
+      const watch = el('button', 'hz-btn', 'Keep spectating');
+      watch.type = 'button';
+      watch.id = 'hz-keep-spectating';
+      watch.addEventListener('click', () => { this.hide(); opts.onSpectate?.(); });
+      actions.append(watch);
+    }
     c.append(actions);
 
     this.el.hidden = false;

@@ -9,7 +9,7 @@ from mathutils import Matrix, Vector
 
 from . import core as c
 
-CLIPS = ['idle', 'run', 'sprint', 'crouch', 'jump', 'fall', 'parachute', 'downed', 'death']
+CLIPS = ['idle', 'run', 'sprint', 'crouch', 'jump', 'fall', 'parachute', 'downed', 'crawl', 'death']
 ONE_SHOT = {'jump', 'death'}
 
 

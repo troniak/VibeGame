@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, copyFileSync } fro
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CRAWL_SPEED } from '../client/src/game/character';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { checkManifest, readGlb } from '../tools/assets/checkManifest';
@@ -80,7 +81,7 @@ describe('generated models', () => {
     const json = readGlb(path.join(ASSETS, def.url));
     expect(json.skins?.length).toBe(1);
     const { scene, animations } = await loadGlb(def.url);
-    expect(animations.map(a => a.name).sort()).toEqual(['crouch', 'death', 'downed', 'fall', 'idle', 'jump', 'parachute', 'run', 'sprint']);
+    expect(animations.map(a => a.name).sort()).toEqual(['crawl', 'crouch', 'death', 'downed', 'fall', 'idle', 'jump', 'parachute', 'run', 'sprint']);
     let skinned = 0;
     scene.traverse(o => { if ((o as THREE.SkinnedMesh).isSkinnedMesh) skinned++; });
     expect(skinned).toBeGreaterThanOrEqual(2);
@@ -101,6 +102,33 @@ describe('generated models', () => {
     expect(p.y).toBeGreaterThan(0.9);   // held at chest height, in front of the body
     expect(p.y).toBeLessThan(1.6);
     expect(p.z).toBeGreaterThan(0.1);
+  });
+});
+
+describe('crawl clip', () => {
+  it('is prone, stays above the ground and its planted hands move back at the crawl speed', async () => {
+    const { scene, animations } = await loadGlb(manifest.models['character:operator'].url);
+    const clip = animations.find(a => a.name === 'crawl')!;
+    expect(clip.duration).toBeCloseTo(1.2, 2);
+    const mixer = new THREE.AnimationMixer(scene);
+    mixer.clipAction(clip).play();
+    const bones = new Map<string, THREE.Object3D>();
+    scene.traverse(o => { if ((o as THREE.Bone).isBone) bones.set(o.name.replace(/^mixamorig:?/, ''), o); });
+    const at = (name: string, t: number) => {
+      mixer.setTime(t);
+      scene.updateMatrixWorld(true);
+      return bones.get(name)!.getWorldPosition(new THREE.Vector3());
+    };
+    for (let t = 0; t < 1.2; t += 0.1) {
+      expect(at('Head', t).y).toBeLessThan(0.6);
+      for (const name of bones.keys()) expect(at(name, t).y, `${name} at ${t}`).toBeGreaterThan(-0.02);
+    }
+    // Left hand planted during the first half of the cycle, right hand during the second.
+    for (const [hand, t0] of [['LeftHand', 0.1], ['RightHand', 0.7]] as const) {
+      const a = at(hand, t0), b = at(hand, t0 + 0.4);
+      expect((a.z - b.z) / 0.4).toBeCloseTo(CRAWL_SPEED, 1);
+      expect(Math.abs(a.y - b.y)).toBeLessThan(0.02);
+    }
   });
 });
 

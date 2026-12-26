@@ -41,7 +41,7 @@ function move(x: number, z: number, yaw = 0): MoveState {
 function self(x: number, z: number, over: Partial<BotSelf> = {}, yaw = 0): BotSelf {
   return {
     id: 'bot-a', team: 1, move: move(x, z, yaw),
-    vitals: { hp: 100, armor: 150, plates: 0, medkits: 0, life: 'alive', downedHp: 100, channel: null, revivedBy: null },
+    vitals: { hp: 100, armor: 150, plates: 0, medkits: 0, life: 'alive', downedHp: 100, channel: null, revivedBy: null, selfReviveUsed: false },
     weapon: 'ranger', rarity: 'solid', ammoInMag: 30, reserve: 200,
     slots: [{ weapon: 'ranger', rarity: 'solid' }, { weapon: 'pocket', rarity: 'worn' }],
     ...over,
@@ -305,6 +305,24 @@ describe('bot brain', () => {
     }
     expect(held).toBeGreaterThan(30);
     expect(b.debug().state).toBe('revive');
+  });
+
+  it('uses a medkit on a downed teammate when it has one', () => {
+    const b = createBotBrain('bot-a', 14, 0.5);
+    const s = self(SPOT.x, SPOT.z, { vitals: { ...self(0, 0).vitals, medkits: 1 } });
+    const mate = enemy('m1', SPOT.x + 1, SPOT.z, 1, 'downed');
+    const seen = [0, 1].map(t => b.think(view(t, s, { players: [mate], downedTeammates: ['m1'] })).buttons);
+    expect(seen.filter(x => x & BTN.medkit)).toHaveLength(1); // a press, not a hold
+    expect(seen.some(x => x & BTN.interact)).toBe(false);
+  });
+
+  it('tries a medkit on itself once while bleeding out', () => {
+    const b = createBotBrain('bot-a', 14, 0.5);
+    const s = self(SPOT.x, SPOT.z, { vitals: { ...self(0, 0).vitals, hp: 0, life: 'downed', medkits: 1 } });
+    expect(b.think(view(2, s)).buttons & BTN.medkit).toBeTruthy();
+    expect(b.think(view(3, s)).buttons & BTN.medkit).toBe(0);
+    s.vitals.selfReviveUsed = true;
+    expect(b.think(view(4, s)).buttons & BTN.medkit).toBe(0);
   });
 
   it('finishes off a downed enemy when nobody else is visible', () => {

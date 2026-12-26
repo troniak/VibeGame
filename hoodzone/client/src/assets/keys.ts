@@ -22,7 +22,7 @@ export function isAssetKey(k: string): k is AssetKey {
 export const WEAPON_SOCKETS: readonly SocketName[] = ['muzzle', 'grip', 'support', 'optic', 'ads'];
 
 /** Clip names a character model should provide (see tools/assets/hz/rig.py). */
-export const CHARACTER_CLIPS = ['idle', 'run', 'sprint', 'crouch', 'jump', 'fall', 'parachute', 'downed', 'death'] as const;
+export const CHARACTER_CLIPS = ['idle', 'run', 'sprint', 'crouch', 'jump', 'fall', 'parachute', 'downed', 'crawl', 'death'] as const;
 export type CharacterClip = typeof CHARACTER_CLIPS[number];
 
 /** Node names the arms model must contain (each with its hand at the node origin). */

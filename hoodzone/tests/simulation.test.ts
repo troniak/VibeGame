@@ -12,6 +12,7 @@ import { Match } from '../server/src/match/Match';
 import { createBotBrain } from '../server/src/bots/BotBrain';
 import type { BotBrain, BotView, MatchPlayerSpec } from '../server/src/contracts';
 import {
+  BLEED_OUT_SECONDS,
   BTN, DEFAULT_LOBBY_CONFIG, TICK_RATE, type LobbyConfig, type MatchEvent, type MatchResult, type PlayerInput,
 } from '../shared/src/protocol';
 import { stormDurationSeconds } from '../shared/src/rules';
@@ -154,8 +155,9 @@ type Run = ReturnType<typeof runMatch>;
 function expectSoundFinish(r: Run, botCount: number, perTeam: number) {
   expect(r.nanSeen).toBe('');
   expect(r.match.finished).toBe(true);
-  // Bounded: over by the time the last circle has fully closed (it closes to radius 0), plus a short grace.
-  expect(r.seconds).toBeLessThanOrEqual(r.stormSeconds + 30);
+  // Bounded: over by the time the last circle has fully closed (it closes to radius 0), plus a short grace and
+  // the bleed-out of whoever the storm downed last.
+  expect(r.seconds).toBeLessThanOrEqual(r.stormSeconds + 30 + BLEED_OUT_SECONDS);
   expect(r.result).not.toBeNull();
   const winners = r.result!.winners;
   expect(winners.length).toBeGreaterThanOrEqual(1);
@@ -217,7 +219,7 @@ describe('headless multi-bot match', () => {
     // Nobody was shot, so the match lasted until the final circle (all 8 circles ran).
     expect(r.kills.filter(k => k.cause === 'weapon')).toEqual([]);
     expect(r.seconds).toBeGreaterThan(r.stormSeconds - 40 * 0.45);
-    expect(r.kills.filter(k => k.cause === 'storm').length).toBeGreaterThanOrEqual(15);
+    expect(r.kills.filter(k => k.cause === 'bleed' && !k.killer).length).toBeGreaterThanOrEqual(15);
     expect(r.outsideEarly).toBeLessThan(0.02);
     // With no one to shoot, bots loot, plate and heal. Phase 3: bots spend their first 25-55 s on the plane and
     // in the air, which is a big share of a blitz match's looting time, so fewer of them find plates than with
