@@ -9,10 +9,12 @@ import type { Structure } from '../../../shared/src/structures';
 
 const CELL = 0.5;
 /** Grid margin around the footprint; nodes at least OUTSIDE metres from it count as outdoors. */
+/** Roof parapets are exactly one step high: the slack keeps rounding from deciding whether they can be stepped onto. */
+const STEP_UP = STEP_HEIGHT + 0.02;
 const MARGIN = 2, OUTSIDE = 0.9;
 const CLEAR_R = PLAYER_RADIUS + 0.03;
 /** Bots will drop off a ledge this high (no fall damage below 8 m). */
-const MAX_DROP = 7;
+const MAX_DROP = 7.5;
 const MAX_FIELDS = 12;
 
 export interface Waypoint { x: number; z: number }
@@ -51,7 +53,8 @@ export class BuildingNav {
       const edge = Math.max(Math.abs(x - b.x) - b.w / 2, Math.abs(z - b.z) - b.d / 2);
       heights.forEach((y, k) => {
         // Only surfaces you actually end up standing on: nothing within a step above, room for the body.
-        if (k + 1 < heights.length && heights[k + 1] - y <= STEP_HEIGHT) return;
+        // (Without the slack, nodes ended up inside parapets and bots pushed at them forever.)
+        if (k + 1 < heights.length && heights[k + 1] - y <= STEP_UP) return;
         if (solids.blocks(x, z, CLEAR_R, y + STEP_HEIGHT, y + STAND_HEIGHT)) return;
         const n = this.x.length;
         this.x.push(x); this.y.push(y); this.z.push(z);
@@ -76,12 +79,14 @@ export class BuildingNav {
           const len = di && dj ? CELL * 1.415 : CELL;
           // Highest surface in reach from a's height is where a step that way ends up.
           let to = -1;
-          for (const c of this.cells[jj * this.nx + ii]) if (this.y[c] <= this.y[a] + STEP_HEIGHT - 0.05) to = c;
+          for (const c of this.cells[jj * this.nx + ii]) if (this.y[c] <= this.y[a] + STEP_UP) to = c;
           if (to < 0) continue;
           const drop = this.y[a] - this.y[to];
           if (drop > STEP_HEIGHT) {
             if (drop > MAX_DROP || di * dj !== 0) continue;
             if (solids.blocks(this.x[to], this.z[to], CLEAR_R, this.y[a] + 0.1, this.y[a] + STAND_HEIGHT)) continue;
+            // A ramp or floor in between catches the fall (there is no node on it where the body would not quite fit).
+            if (solids.topAt(this.x[to], this.z[to], this.y[a] + STEP_UP) > this.y[to] + 0.1) continue;
             this.from[to].push({ n: a, cost: len + 3 + drop });
           } else if (drop > -0.12 || this.canClimb(a, to)) this.from[to].push({ n: a, cost: len });
         }
@@ -99,8 +104,8 @@ export class BuildingNav {
     const dx = this.x[to] - this.x[a], dz = this.z[to] - this.z[a];
     for (let k = 1; k <= 5; k++) {
       const x = this.x[a] + (dx * k) / 5, z = this.z[a] + (dz * k) / 5;
-      if (this.solids.blocks(x, z, CLEAR_R, y + STEP_HEIGHT, y + STAND_HEIGHT)) return false;
-      const top = this.solids.topAt(x, z, y + STEP_HEIGHT);
+      if (this.solids.blocks(x, z, CLEAR_R, y + STEP_UP, y + STAND_HEIGHT)) return false;
+      const top = this.solids.topAt(x, z, y + STEP_UP);
       if (top > y || top > y - STEP_HEIGHT) y = top;
     }
     return Math.abs(y - this.y[to]) < 0.1;
@@ -191,7 +196,15 @@ export class BuildingNav {
           }
         }
       }
-      if (best < 0 || (step > 0 && !this.clear(x, y, z, best, PLAYER_RADIUS * 0.9))) break;
+      if (best < 0) break;
+      if (this.y[n] - this.y[best] > STEP_HEIGHT) {
+        // Dropping off a ledge: aim past the landing spot. That spot is right below the lip, so a bot stopping just
+        // short of it, still upstairs, counted as having arrived and stood there for the rest of the match.
+        if (step > 0) break;
+        const dx = this.x[best] - this.x[n], dz = this.z[best] - this.z[n], len = Math.hypot(dx, dz) || 1;
+        return { x: this.x[best] + (dx / len) * CELL, z: this.z[best] + (dz / len) * CELL };
+      }
+      if (step > 0 && !this.clear(x, y, z, best, PLAYER_RADIUS * 0.9)) break;
       n = best;
     }
     return { x: this.x[n], z: this.z[n] };
