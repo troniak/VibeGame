@@ -34,7 +34,7 @@ function move(x: number, z: number, yaw = 0): MoveState {
   const y = island.surfaceAt(x, z);
   return {
     x, y, z, vx: 0, vy: 0, vz: 0, yaw, pitch: 0, grounded: true, swimming: false, crouching: false, sprinting: false,
-    eyeHeight: 1.65, airTime: 0, peakY: y, takeoffY: y, jumpBuffer: 0, vault: null, air: null,
+    eyeHeight: 1.65, airTime: 0, peakY: y, takeoffY: y, jumpBuffer: 0, sprintLock: 0, gunDelay: 0, queuedShot: false, vault: null, air: null,
   };
 }
 

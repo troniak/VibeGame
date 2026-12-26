@@ -17,6 +17,7 @@
 import * as THREE from 'three';
 import { buildPropColliders, type PropColliders } from '../../../shared/src/colliders';
 import type { Island } from '../../../shared/src/island';
+import { weaponButtons } from '../../../shared/src/movement';
 import type { LootLayout } from '../../../shared/src/loot';
 import {
   BTN, DOWNED_SPEED_SCALE, INTERP_DELAY_MS, REVIVE_RANGE, REVIVE_SECONDS, SELF_REVIVE_CHANCE,
@@ -484,7 +485,8 @@ export class NetGameSession implements GameSessionApi {
     const wasCooling = this.fireCooldown > 0;
     this.fireCooldown = wasCooling ? this.fireCooldown - dt : 0;
     this.lastShot += dt;
-    const firing = (b & BTN.fire) !== 0;
+    // Not while the weapon is still coming up from a sprint, exactly like the server.
+    const firing = (weaponButtons(this.predictor.state, b) & BTN.fire) !== 0;
     // Mirrors the server: firing cancels a plate/medkit/revive channel, and nothing fires mid-vault.
     if (canShoot && active && firing && self.reload === null && !this.predictor.state.vault && this.fireCooldown <= 0 && active.ammoInMag > 0) {
       const def = WEAPONS[active.weapon];

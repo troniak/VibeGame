@@ -39,7 +39,7 @@ URL options: `?seed=12` builds a different island, `?size=1500` builds a 1.5 km 
 | WASD, mouse | Move, look |
 | LMB / RMB | Fire / aim down sights |
 | Space | Jump, or vault onto a ledge in front of you. In the plane: jump out. In freefall: open the parachute |
-| Shift / C | Sprint / crouch |
+| Shift / C | Sprint / crouch. Firing interrupts a sprint: the weapon takes a moment to come up, and you sprint on once you stop shooting |
 | R | Reload |
 | F or E | Pick up / open crate |
 | Q, 1, 2, wheel | Swap weapons |

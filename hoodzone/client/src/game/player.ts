@@ -8,6 +8,7 @@ import { islandSolids, type SolidSet } from '../../../shared/src/solids';
 import type { InputApi, Settings } from '../types';
 import { clamp, damp, DEG, fallDamage, smoothstep01 } from './math';
 import type { PropColliders } from './colliders';
+import { FIRE_TO_SPRINT, SPRINT_TO_FIRE } from '../../../shared/src/movement';
 
 const RADIUS = 0.35;
 const STEP = 0.6;              // matches island.surfaceAt's step allowance
@@ -64,6 +65,9 @@ export class Player {
   swimming = false;
   crouching = false;
   sprinting = false;
+  /** Seconds until sprinting may resume after firing, and until the weapon is up after a sprint (see shared movement.ts). */
+  private sprintLock = 0;
+  gunDelay = 0;
   /** Horizontal speed in m/s (for bob, spread and sound later). */
   speed = 0;
   /** Seconds since last on the ground (coyote time for jumps/vaults). */
@@ -169,6 +173,9 @@ export class Player {
     this.crouching = !this.swimming && (input.down('KeyC') || lowRoof);
     const wantSprint = input.down('ShiftLeft') || input.down('ShiftRight');
     this.sprinting = wantSprint && fwd > 0 && !opts.ads && opts.canSprint && !this.crouching;
+    this.sprintLock = input.down('Mouse0') || input.pressed('Mouse0') ? FIRE_TO_SPRINT : Math.max(0, this.sprintLock - dt);
+    if (this.sprintLock > 0) this.sprinting = false;
+    this.gunDelay = this.sprinting ? SPRINT_TO_FIRE : Math.max(0, this.gunDelay - dt);
 
     let speed = this.swimming ? SWIM : this.crouching ? CROUCH : this.sprinting ? SPRINT : WALK;
     if (opts.ads && !this.swimming) speed *= 0.7;

@@ -35,8 +35,9 @@ export const DEFAULT_PORT = 5181;
 /**
  * 2: enterable buildings and world props changed island generation, so older clients must reload.
  * 3: eliminated players get a spectator camera (SelfSnap.spectator / placed, 'spectate' messages).
+ * 4: firing interrupts sprinting (MoveState.sprintLock / gunDelay / queuedShot), which the client has to predict.
  */
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 
 // ---------- Identity ----------
 /** Callsigns: 3–16 chars of letters, digits, space, _ or -. Ids: 16–64 chars [A-Za-z0-9_-]. */
@@ -146,6 +147,12 @@ export interface MoveState {
   takeoffY: number;
   /** Seconds a released jump still counts for a mid-air mantle (JUMP_BUFFER after release, else 0). */
   jumpBuffer: number;
+  /** Seconds until sprinting is allowed again after the trigger was last held. */
+  sprintLock: number;
+  /** Seconds until the weapon is up after sprinting; nothing fires before that. */
+  gunDelay: number;
+  /** The trigger was pulled while the weapon was still coming up: fires once when it is, even if released. */
+  queuedShot: boolean;
   vault: { t: number; fromX: number; fromY: number; fromZ: number; toX: number; toY: number; toZ: number } | null;
   /**
    * Phase 3. null = on foot (all Phase 2 rules). 'plane' = riding the plane: the match sets x/y/z from

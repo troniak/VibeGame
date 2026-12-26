@@ -196,6 +196,8 @@ export class WeaponSystem {
   private dryToastCooldown = 0;
   /** Semi/pump/bolt: a click slightly before the weapon is ready still fires when it is. */
   private triggerBuffer = 0;
+  /** The trigger was pulled while the weapon was coming up from a sprint. */
+  private queuedShot = false;
   private seenVersion = -1;
   /** Latest look delta for the viewmodel sway: copied in update(), zeroed after render(). Reused, never reallocated. */
   private readonly lastLook = { dx: 0, dy: 0 };
@@ -344,8 +346,15 @@ export class WeaponSystem {
 
     // --- Fire ---
     if (slot && def && !player.vaulting) {
-      const trigger = def.mode === 'auto' ? input.down('Mouse0') : this.triggerBuffer > 0;
-      if (trigger && this.cooldown <= 0 && this.swapLock <= 0 && !this.reloading) {
+      // Coming up from a sprint: hold the shot, and remember a quick tap until the weapon is ready.
+      const raising = player.gunDelay > 0;
+      if (raising) {
+        if (input.down('Mouse0') || input.pressed('Mouse0')) this.queuedShot = true;
+        if (this.queuedShot) this.triggerBuffer = Math.max(this.triggerBuffer, dt * 2);
+      }
+      const trigger = def.mode === 'auto' ? input.down('Mouse0') || this.queuedShot : this.triggerBuffer > 0;
+      if (!raising) this.queuedShot = false;
+      if (trigger && !raising && this.cooldown <= 0 && this.swapLock <= 0 && !this.reloading) {
         this.triggerBuffer = 0;
         if (slot.ammoInMag > 0) {
           // Automatic weapons may fire several shots in one frame to keep the nominal rpm at low fps.
