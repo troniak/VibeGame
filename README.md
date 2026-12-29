@@ -17,7 +17,9 @@ There are 24 walk-through portals: 12 in the outer ring facing inward and 12 in 
 - **Slot 1: Bedwars Recreation** opens the existing shared online Bedwars game. The portal automatically queues you for an online match. Public players share the public queue; each private room has its own queue. A group of 16 starts immediately. Smaller groups launch after 30 seconds, filling the other spots with bots. When the match finishes, a short victory screen is followed by an automatic return to the same public/private hall.
 - **Slot 2: HoodZone** opens its automatically updated Render server. Friends from one hall join its shared queue; its existing gameplay and player caps are preserved.
 - **Slot 3: SkyWars** opens solo free-for-all for 16 players on separate floating islands, with shared loot chests, one life, and the actual Bedwars bots and controls. It uses the same full-16 / partial-after-30-seconds / bot-fill / overflow organization and returns to the original hall. See `skywars/README.md`.
-- **Slots 4–24** are marked **Coming soon**, ready for future games.
+- **Slot 4: Arena PvP** opens Singles or Duos matches for 20 players. See `pvp/README.md`.
+- **Slot 5: Squat Smash** opens a webcam fitness game on Render. See `squat/README.md`.
+- **Slots 6–24** are marked **Coming soon**, ready for future games.
 
 Ready portals have bright colored energy, animated ribbons and sparks: purple for
 Bedwars, cyan for HoodZone and gold for SkyWars. Ready games use ordinary textured wool frames contrasting with their portal: green for Bedwars, red for HoodZone and blue for SkyWars. Future slots retain inactive stone frames.

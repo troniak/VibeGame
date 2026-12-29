@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Squat Smash</title>
+<meta name="description" content="Defeat blocky monsters with real squats, tracked by your webcam.">
+<link rel="stylesheet" href="style.css">
+<script defer src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@1.3.1/dist/tf.min.js" integrity="sha384-LBtUZzDp17Y7UgB/KFromf1LnY7o5ls8Oxm4vEAoTM0U+JzaadctX2/buQiNHyQU" crossorigin="anonymous"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/@teachablemachine/pose@0.8.6/dist/teachablemachine-pose.min.js" integrity="sha384-POIH9gbcOOlZlvBMszFySOsacczo0L1G9WHaMWJn4LAeg2Mo/RFQh7Ev8j22W8Zx" crossorigin="anonymous"></script>
+<script type="module" src="game.js"></script>
+</head>
+<body>
+<canvas id="arena" aria-label="Battle arena"></canvas>
+<div id="hud" hidden>
+  <div class="stat"><small>Score</small><b id="score">0</b></div>
+  <div class="stat"><small>Time</small><b id="time">90</b></div>
+  <div class="stat"><small>Combo</small><b id="combo">0</b></div>
+  <div class="stat"><small>Health</small><b id="hearts"></b></div>
+</div>
+<p id="message" role="status" aria-live="polite"></p>
+<aside id="camera" hidden><canvas id="preview" width="257" height="257" aria-label="Your camera with pose tracking"></canvas><span id="pose">Looking for you</span></aside>
+<button id="quit" class="secondary" hidden>End match</button>
+
+<main id="menu" class="panel">
+  <h1>Squat Smash</h1>
+  <p>Every good squat hits the monster. Go low, keep your chest up and find a steady rhythm. You can also teach it your own moves.</p>
+  <ul>
+    <li>Turn side-on to the camera, with your head and feet in view.</li>
+    <li>Clear some space, and stop if anything hurts.</li>
+    <li>Your video stays on this device.</li>
+  </ul>
+  <button id="play">Play with camera</button>
+  <button id="demo" class="secondary">Try without camera</button>
+  <details>
+    <summary>Pose detection settings</summary>
+    <label for="source">Detect poses with</label>
+    <select id="source"></select>
+    <div><label for="model">Pose model link</label><input id="model" type="url" placeholder="https://teachablemachine.withgoogle.com/models/…/" autocomplete="off" spellcheck="false">
+    <p>For squats, name the classes Standing, Good squat, Half squat, Leaning and Neutral. Any other class becomes its own move.</p></div>
+  </details>
+  <p id="error" role="alert"></p>
+  <a id="studio" href="studio.html">Analyze videos or teach new moves</a>
+  <a class="hall" href="#">Return to game hall</a>
+</main>
+
+<section id="results" class="panel" hidden>
+  <h2 id="result-title">Match over</h2>
+  <p id="result-score"></p>
+  <dl id="stats"></dl>
+  <p id="tip"></p>
+  <button id="again">Play again</button>
+  <button id="back" class="secondary">Change settings</button>
+  <a class="hall" href="#">Return to game hall</a>
+</section>
+</body>
+</html>
