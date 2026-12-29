@@ -51,5 +51,5 @@ npm run test:squat
 
 ## Hosting
 
-`vibegame-squat` in `render.yaml` is a free Render static site that publishes this folder. If the
-service gets a different address, update slot 5 in `game-catalog.json` and `game.js`.
+Live at https://vibegame-6idv.onrender.com, a free Render static site that publishes this folder. If the
+address changes, update slot 5 in `game-catalog.json` and `game.js`.
