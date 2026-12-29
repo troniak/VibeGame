@@ -22,3 +22,16 @@ services:
         value: '24'
       - key: TRUST_PROXY
         value: '1'
+
+  # Static files only: pose tracking runs in each player's browser.
+  - type: web
+    name: vibegame-squat
+    runtime: static
+    rootDir: squat
+    branch: main
+    buildCommand: ''
+    staticPublishPath: .
+    autoDeployTrigger: commit
+    buildFilter:
+      paths:
+        - squat/**

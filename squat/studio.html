@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Squat Smash video studio</title>
+<link rel="stylesheet" href="style.css">
+<script defer src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@1.3.1/dist/tf.min.js" integrity="sha384-LBtUZzDp17Y7UgB/KFromf1LnY7o5ls8Oxm4vEAoTM0U+JzaadctX2/buQiNHyQU" crossorigin="anonymous"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/@teachablemachine/pose@0.8.6/dist/teachablemachine-pose.min.js" integrity="sha384-POIH9gbcOOlZlvBMszFySOsacczo0L1G9WHaMWJn4LAeg2Mo/RFQh7Ev8j22W8Zx" crossorigin="anonymous"></script>
+<script type="module" src="studio.js"></script>
+</head>
+<body class="studio">
+<header><h1>Video studio</h1><a id="game" href="./">Back to the game</a></header>
+<main>
+<section>
+  <h2>Analyze a video</h2>
+  <p>Show one person with their whole body in view. Film squats from the side. Your videos stay on this device.</p>
+  <label for="file">Exercise video, up to 5 minutes</label>
+  <input id="file" type="file" accept="video/*">
+  <label for="source">Detect poses with</label>
+  <select id="source"></select>
+  <div><label for="model">Pose model link</label><input id="model" type="url" placeholder="https://teachablemachine.withgoogle.com/models/…/" autocomplete="off" spellcheck="false"></div>
+  <label class="check"><input id="flip" type="checkbox"> Mirror the video (try this if a linked model misreads it)</label>
+  <button id="analyze" disabled>Analyze video</button>
+  <button id="cancel" class="secondary" hidden>Cancel</button>
+  <progress id="progress" max="1" value="0" hidden aria-label="Progress"></progress>
+  <p id="status" role="status" aria-live="polite"></p>
+</section>
+<section id="player" hidden>
+  <div id="stage"><video id="video" controls muted playsinline></video><canvas id="overlay"></canvas></div>
+  <canvas id="timeline" height="28" aria-hidden="true"></canvas>
+  <p id="now"></p>
+</section>
+<section id="report" hidden>
+  <h2>Results</h2>
+  <dl id="stats"></dl>
+  <p id="tip"></p>
+  <div id="reps"></div>
+</section>
+<section id="labels" hidden>
+  <h2>Label the video</h2>
+  <p>The model learns from these labels, so fix any that are wrong. Choose a time to jump to it.</p>
+  <form id="new-move"><label for="move-name">Teach a new move</label>
+  <div class="row"><input id="move-name" maxlength="40" required placeholder="Lunge, tree pose, plank…" autocomplete="off"><button>Add move</button></div></form>
+  <div class="row"><button id="from" class="secondary">Start here</button><button id="to" class="secondary">End here</button></div>
+  <label for="range-pose" id="range-text">Label the whole video</label>
+  <div class="row"><select id="range-pose"></select><button id="apply">Apply label</button></div>
+  <div id="segments"></div>
+  <button id="expert">Save as expert example</button>
+  <p id="expert-status" role="status" aria-live="polite"></p>
+  <button id="add" class="secondary">Add to training videos</button>
+</section>
+<section>
+  <h2>Expert examples</h2>
+  <p>Videos and live play are scored on how closely each move matches these. Film from the same angle as the expert.</p>
+  <p id="experts"></p>
+  <button id="download-experts" class="secondary" hidden>Download expert examples</button>
+  <button id="clear-experts" class="secondary" hidden>Delete expert examples</button>
+</section>
+<section>
+  <h2>Train the model</h2>
+  <p>Training teaches the model to recognize moves. Expert examples then score how well they are done.</p>
+  <p id="set"></p>
+  <p>Include your moves plus Standing or Neutral. Best results come from several people and at least 30 samples of each pose.</p>
+  <label for="base">Start from</label>
+  <select id="base"><option value="new">A new model</option><option value="current">The model selected above (fine-tune or add moves)</option></select>
+  <button id="train">Train model</button>
+  <p id="result" role="status" aria-live="polite"></p>
+  <button id="download" class="secondary" hidden>Download trained model</button>
+  <button id="clear" class="secondary" hidden>Delete training videos</button>
+</section>
+</main>
+</body>
+</html>

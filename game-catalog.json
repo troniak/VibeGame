@@ -32,6 +32,14 @@
       "status": "ready",
       "url": "https://vibegame-skygarden-lobby.hzhou8.chatgpt.site/pvp/",
       "description": "Twenty-player PvP: Singles free-for-all or ten Duos. One life; last player or duo standing wins. Full groups start immediately, bots fill after 30 seconds, and overflow gets separate matches."
+    },
+    {
+      "number": 5,
+      "id": "squat",
+      "name": "Squat Smash",
+      "status": "ready",
+      "url": "https://vibegame-squat.onrender.com",
+      "description": "Defeat blocky monsters with real squats, or teach the game your own moves. Your webcam checks depth, form and rhythm. Upload exercise videos to analyze them or train the model. Video stays on your device, and you can practice without a camera."
     }
   ]
 }
