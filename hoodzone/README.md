@@ -40,6 +40,7 @@ URL options: `?seed=12` builds a different island, `?size=1500` builds a 1.5 km 
 | LMB / RMB | Fire / aim down sights |
 | Space | Jump, or vault onto a ledge in front of you. In the plane: jump out. In freefall: open the parachute |
 | Shift / C | Sprint / crouch. Firing interrupts a sprint: the weapon takes a moment to come up, and you sprint on once you stop shooting |
+| V | Take cover against the wall, vehicle, rock or tree next to you. Sidle with WASD; low cover ducks you automatically. Aim or fire to lean around the end or rise over the top, and let go to tuck back in. V again, jumping or walking away leaves |
 | R | Reload |
 | F or E | Pick up / open crate |
 | Q, 1, 2, wheel | Swap weapons |
@@ -72,7 +73,7 @@ client/src/   types.ts (module contracts), main.ts (wiring),
               game/ (input, player, weapons, loot, targets, GameSession), ui/ (HUD, map, menus)
 client/public/assets/manifest.json   Registered .glb models (written by tools/assets); missing ones fall back to procedural models
 tools/assets/ Blender generators for every model, the Mixamo character packer and the manifest check (see tools/assets/README.md)
-              protocol.ts (wire messages + module contracts), movement.ts, combat.ts, arsenal.ts, storm.ts, survival.ts
+              protocol.ts (wire messages + module contracts), movement.ts, cover.ts (wall hugging, peeking), combat.ts, arsenal.ts, storm.ts, survival.ts
               drop.ts (plane route, freefall, parachute), gulag.ts (arena, queue, loadout, when it closes)
 server/src/   lobby/ (Quick Play, custom lobbies, invite codes), match/ (authoritative Match), bots/ (bot AI), net/ (ws server)
 client/src/net/  NetClient, guest identity, prediction/reconciliation, interpolation

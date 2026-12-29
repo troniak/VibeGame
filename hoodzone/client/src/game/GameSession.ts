@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import type { LootItem } from '../../../shared/src/loot';
 import { AMMO_BOX, WEAPONS, magazineSize } from '../../../shared/src/weapons';
 import type { GameSessionApi, GameSessionOptions, HudState, InputApi, Settings, WeaponSlotView } from '../types';
+import { coverPrompt } from '../../../shared/src/cover';
 import { buildPropColliders, PROP_TREE_COUNT, type PropColliders } from './colliders';
 import { LootManager } from './loot';
 import { Player } from './player';
@@ -157,7 +158,7 @@ export class GameSession implements GameSessionApi {
       this.player.eye(this.eye);
       this.player.forward(this.fwd);
       const target = this.loot.findInteraction(this.eye, this.fwd, this.player.pos);
-      this.prompt = target ? this.loot.promptFor(target) : null;
+      this.prompt = target ? this.loot.promptFor(target) : this.player.cover ? coverPrompt(this.player.cover) : null;
       if (first && target && (input.pressed('KeyF') || input.pressed('KeyE'))) {
         const before = inventorySignature(this.inventory);
         for (const msg of this.loot.interact(target, this.inventory, this.player.pos)) events.onToast(msg);

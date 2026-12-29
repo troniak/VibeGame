@@ -110,6 +110,26 @@ function rayCapsule(o: Vec3, d: Vec3, cx: number, cz: number, y0: number, y1: nu
   return best;
 }
 
+/** Capsule around the segment a-b with radius r. */
+function rayTiltedCapsule(
+  o: Vec3, d: Vec3, ax: number, ay: number, az: number, bx: number, by: number, bz: number, r: number,
+): number | null {
+  const ux = bx - ax, uy = by - ay, uz = bz - az, px = o.x - ax, py = o.y - ay, pz = o.z - az;
+  const uu = ux * ux + uy * uy + uz * uz, ud = ux * d.x + uy * d.y + uz * d.z, up = ux * px + uy * py + uz * pz;
+  let best: number | null = null;
+  const a = uu - ud * ud, b = uu * (d.x * px + d.y * py + d.z * pz) - up * ud;
+  const c = uu * (px * px + py * py + pz * pz) - up * up - r * r * uu;
+  const disc = b * b - a * c;
+  if (a > 1e-12 && disc >= 0) {
+    const t = c <= 0 ? 0 : (-b - Math.sqrt(disc)) / a, along = up + t * ud;
+    if (t >= 0 && along >= 0 && along <= uu) best = t;
+  }
+  for (const t of [raySphere(o, d, ax, ay, az, r), raySphere(o, d, bx, by, bz, r)]) {
+    if (t !== null && (best === null || t < best)) best = t;
+  }
+  return best;
+}
+
 /** Upright cylinder with flat caps from y0 to y1. */
 function rayCylinder(o: Vec3, d: Vec3, cx: number, cz: number, r: number, y0: number, y1: number): number | null {
   let best = rayCylinderSide(o, d, cx, cz, r, y0, y1);
@@ -133,8 +153,18 @@ function rayHitbox(o: Vec3, d: Vec3, box: Hitbox): { t: number; head: boolean } 
   }
   const bodyTop = box.crouching ? HITBOX.crouchBodyTop : HITBOX.standBodyTop;
   const headY = box.crouching ? HITBOX.crouchHeadY : HITBOX.standHeadY;
-  const body = rayCapsule(o, d, box.x, box.z, box.y + R, box.y + bodyTop - R, R);
-  const head = raySphere(o, d, box.x, box.y + headY, box.z, HITBOX.headRadius);
+  const leanX = box.leanX ?? 0, leanZ = box.leanZ ?? 0;
+  let body: number | null, head: number | null;
+  if (leanX === 0 && leanZ === 0) {
+    body = rayCapsule(o, d, box.x, box.z, box.y + R, box.y + bodyTop - R, R);
+    head = raySphere(o, d, box.x, box.y + headY, box.z, HITBOX.headRadius);
+  } else {
+    // The whole body tilts about the feet, exactly as RemotePlayers draws it.
+    const l = Math.sqrt(headY * headY + leanX * leanX + leanZ * leanZ);
+    const ux = leanX / l, uy = headY / l, uz = leanZ / l, top = bodyTop - R;
+    body = rayTiltedCapsule(o, d, box.x + ux * R, box.y + uy * R, box.z + uz * R, box.x + ux * top, box.y + uy * top, box.z + uz * top, R);
+    head = raySphere(o, d, box.x + ux * headY, box.y + uy * headY, box.z + uz * headY, HITBOX.headRadius);
+  }
   if (head !== null && (body === null || head < body)) return { t: head, head: true };
   return body === null ? null : { t: body, head: false };
 }

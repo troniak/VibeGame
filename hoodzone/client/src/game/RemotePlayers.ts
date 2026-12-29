@@ -6,6 +6,7 @@
  */
 import * as THREE from 'three';
 import type { AssetManagerApi } from '../types';
+import { HITBOX } from '../../../shared/src/combat';
 import type { EntitySnap } from '../../../shared/src/protocol';
 import type { WeaponId } from '../../../shared/src/weapons';
 import type { CharacterClip } from '../assets/keys';
@@ -65,6 +66,7 @@ export function modelYaw(yaw: number): number {
 /** Freefall dive: pitch the body forward about the feet (radians) and lift it so it pivots near the hips. */
 export const FREEFALL_TILT = Math.PI / 2 * 0.8;
 const FREEFALL_LIFT = 0.9;
+const UP = new THREE.Vector3(0, 1, 0);
 
 /** Picks the clip for a remote from its state and horizontal speed (m/s) and vertical speed. */
 export function chooseClip(e: Pick<EntitySnap, 'life' | 'crouching'> & { air?: EntitySnap['air'] }, speed: number, vy: number): CharacterClip {
@@ -86,6 +88,7 @@ export class RemotePlayers {
   private readonly flashMat: THREE.SpriteMaterial;
   private readonly targets: THREE.Object3D[] = [];
   private readonly tmp = new THREE.Vector3();
+  private readonly tmpAxis = new THREE.Vector3();
   /** Final-kill replay: show the eliminated player falling instead of hiding them. */
   showDead = false;
   /** Spectators see everyone's nameplate, not only their team's. */
@@ -254,14 +257,14 @@ export class RemotePlayers {
       if (d > 1e-4 && !teleport) r.rig.setCrawlRate(crawlRate(dx / d * r.speed, dz / d * r.speed, e.yaw));
     }
     if (air === 'freefall') {
-      r.pose.rotation.x = FREEFALL_TILT;
+      r.pose.rotation.set(FREEFALL_TILT, 0, 0);
       r.pose.position.set(0, FREEFALL_LIFT, 0);
     } else if (downed && !r.hasDowned) {
       // No downed clip: lie face down (rotate about the feet) and sit a little above the ground.
-      r.pose.rotation.x = Math.PI / 2 * 0.92;
+      r.pose.rotation.set(Math.PI / 2 * 0.92, 0, 0);
       r.pose.position.set(0, 0.25, 0);
     } else {
-      r.pose.rotation.x = 0;
+      this.lean(r, downed ? 0 : e.leanX ?? 0, downed ? 0 : e.leanZ ?? 0, e.crouching);
       r.pose.position.set(0, 0, 0);
     }
     if (r.weapon) r.weapon.visible = !downed && !air;
@@ -300,6 +303,15 @@ export class RemotePlayers {
       const h = Math.max(0.22, Math.min(1.6, 0.18 + dist * 0.022));
       r.plate.scale.set(h * 4, h, 1);
     }
+  }
+
+  /** Tilt the body about the feet toward a peek, matching the hitbox in shared/src/combat.ts. */
+  private lean(r: Remote, x: number, z: number, crouching: boolean): void {
+    const l = Math.hypot(x, z);
+    if (l < 1e-3) { r.pose.rotation.set(0, 0, 0); return; }
+    // World axis up × lean, turned into the holder's frame (the holder only yaws).
+    const axis = this.tmpAxis.set(z / l, 0, -x / l).applyAxisAngle(UP, -r.holder.rotation.y);
+    r.pose.quaternion.setFromAxisAngle(axis, Math.atan2(l, crouching ? HITBOX.crouchHeadY : HITBOX.standHeadY));
   }
 
   private drawPlate(r: Remote, name: string, downed: boolean, mate: boolean): void {

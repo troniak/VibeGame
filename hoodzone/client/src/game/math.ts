@@ -187,3 +187,8 @@ export function fallDamage(drop: number, safe = 8, perMetre = 6): number {
 export function capitalize(s: string): string {
   return s.length ? s[0].toUpperCase() + s.slice(1) : s;
 }
+
+/** Camera roll (rotation.z, radians) while leaning out of cover: the head tilts toward the side it leans to. */
+export function leanRoll(leanX: number, leanZ: number, yaw: number): number {
+  return -0.15 * (leanX * Math.cos(yaw) + leanZ * Math.sin(yaw));
+}

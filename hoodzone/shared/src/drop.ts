@@ -185,6 +185,8 @@ export function eject(s: MoveState, route: PlaneRoute): void {
   s.grounded = false;
   s.swimming = false;
   s.crouching = false;
+  s.cover = null;
+  s.leanX = s.leanZ = 0;
   s.sprinting = false;
   s.vault = null;
   s.airTime = 0;
@@ -231,6 +233,8 @@ export function stepAir(island: Island, s: MoveState, input: PlayerInput, props:
   s.yaw = input.yaw;
   s.pitch = input.pitch;
   s.crouching = false;
+  s.cover = null;
+  s.leanX = s.leanZ = 0;
   s.sprinting = false;
   s.eyeHeight = STAND_EYE;
 

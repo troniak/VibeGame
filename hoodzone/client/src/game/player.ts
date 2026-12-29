@@ -6,8 +6,9 @@ import * as THREE from 'three';
 import type { Island } from '../../../shared/src/island';
 import { islandSolids, type SolidSet } from '../../../shared/src/solids';
 import type { InputApi, Settings } from '../types';
-import { clamp, damp, DEG, fallDamage, smoothstep01 } from './math';
+import { clamp, damp, DEG, fallDamage, leanRoll, smoothstep01 } from './math';
 import type { PropColliders } from './colliders';
+import { coverVelocity, PEEK_TO_FIRE, stepCover, type CoverIntent, type CoverState } from '../../../shared/src/cover';
 import { FIRE_TO_SPRINT, SPRINT_TO_FIRE } from '../../../shared/src/movement';
 
 const RADIUS = 0.35;
@@ -68,6 +69,11 @@ export class Player {
   /** Seconds until sprinting may resume after firing, and until the weapon is up after a sprint (see shared movement.ts). */
   private sprintLock = 0;
   gunDelay = 0;
+  /** Hugging a wall and leaning out of it (shared/src/cover.ts). */
+  cover: CoverState | null = null;
+  coverHeld = false;
+  leanX = 0;
+  leanZ = 0;
   /** Horizontal speed in m/s (for bob, spread and sound later). */
   speed = 0;
   /** Seconds since last on the ground (coyote time for jumps/vaults). */
@@ -116,6 +122,8 @@ export class Player {
     this.yaw = yaw;
     this.pitch = 0;
     this.vault = null;
+    this.cover = null;
+    this.leanX = this.leanZ = 0;
     this.grounded = true;
     this.peakY = this.pos.y;
     this.takeoffY = this.pos.y;
@@ -133,7 +141,7 @@ export class Player {
   }
 
   eye(out = new THREE.Vector3()): THREE.Vector3 {
-    return out.set(this.pos.x, this.pos.y + this.eyeHeight, this.pos.z);
+    return out.set(this.pos.x + this.leanX, this.pos.y + this.eyeHeight, this.pos.z + this.leanZ);
   }
 
   /** Weapon kick: positive pitch looks up. Degrees. */
@@ -143,9 +151,9 @@ export class Player {
   }
 
   applyToCamera(camera: THREE.PerspectiveCamera): void {
-    camera.position.set(this.pos.x, this.pos.y + this.eyeHeight, this.pos.z);
+    this.eye(camera.position);
     camera.rotation.order = 'YXZ';
-    camera.rotation.set(this.pitch, -this.yaw, 0);
+    camera.rotation.set(this.pitch, -this.yaw, leanRoll(this.leanX, this.leanZ, this.yaw));
   }
 
   update(dt: number, input: InputApi, opts: PlayerFrameOptions): PlayerFrameResult {
@@ -168,16 +176,27 @@ export class Player {
     const wl = Math.hypot(wx, wz);
     if (wl > 0) { wx /= wl; wz /= wl; }
 
+    // Cover: hug the wall, peek while aiming or firing (and for a moment after the last shot).
+    const world = { solids: this.solids, props: this.props };
+    const firing = input.down('Mouse0') || input.pressed('Mouse0');
+    const intent: CoverIntent = {
+      x: this.pos.x, y: this.pos.y, z: this.pos.z, yaw: this.yaw, eyeHeight: this.eyeHeight,
+      key: input.down('KeyV'), allowed: this.grounded && !this.swimming && !this.vault, jump: input.pressed('Space'),
+      aim: input.down('Mouse2') || firing || this.sprintLock > 0, crouch: input.down('KeyC'), wx, wz,
+    };
+    if (stepCover(world, this, intent, dt)) this.gunDelay = Math.max(this.gunDelay, PEEK_TO_FIRE);
+    const ducked = this.cover?.low ? this.cover.peek !== 2 : input.down('KeyC');
+
     // C, not Ctrl: Ctrl+W closes the tab. Stay crouched while something overhead leaves no room to stand.
     const lowRoof = this.crouching && this.ceiling(this.pos.x, this.pos.z, this.pos.y + CROUCH_HEIGHT - 0.05) < this.pos.y + STAND_HEIGHT;
-    this.crouching = !this.swimming && (input.down('KeyC') || lowRoof);
+    this.crouching = !this.swimming && (ducked || lowRoof);
     const wantSprint = input.down('ShiftLeft') || input.down('ShiftRight');
-    this.sprinting = wantSprint && fwd > 0 && !opts.ads && opts.canSprint && !this.crouching;
-    this.sprintLock = input.down('Mouse0') || input.pressed('Mouse0') ? FIRE_TO_SPRINT : Math.max(0, this.sprintLock - dt);
+    this.sprinting = wantSprint && fwd > 0 && !opts.ads && opts.canSprint && !this.crouching && !this.cover;
+    this.sprintLock = firing ? FIRE_TO_SPRINT : Math.max(0, this.sprintLock - dt);
     if (this.sprintLock > 0) this.sprinting = false;
     this.gunDelay = this.sprinting ? SPRINT_TO_FIRE : Math.max(0, this.gunDelay - dt);
 
-    let speed = this.swimming ? SWIM : this.crouching ? CROUCH : this.sprinting ? SPRINT : WALK;
+    let speed = this.swimming ? SWIM : this.crouching || this.cover ? CROUCH : this.sprinting ? SPRINT : WALK;
     if (opts.ads && !this.swimming) speed *= 0.7;
     speed *= opts.speedScale;
 
@@ -198,6 +217,10 @@ export class Player {
     this.vel.x = damp(this.vel.x, wx * speed, control, dt);
     this.vel.z = damp(this.vel.z, wz * speed, control, dt);
     if (dt > 0 && this.grounded && !this.swimming && wl === 0 && !input.down('Space')) this.vel.x = this.vel.z = 0;
+    if (this.cover) {
+      const v = coverVelocity(world, this.cover, intent, speed);
+      this.vel.x = v.x; this.vel.z = v.z;
+    }
 
     // --- Jump / vault ---
     const jump = input.pressed('Space');

@@ -16,6 +16,7 @@
  */
 import * as THREE from 'three';
 import { buildPropColliders, type PropColliders } from '../../../shared/src/colliders';
+import { coverPrompt } from '../../../shared/src/cover';
 import type { Island } from '../../../shared/src/island';
 import { weaponButtons } from '../../../shared/src/movement';
 import type { LootLayout } from '../../../shared/src/loot';
@@ -43,7 +44,7 @@ import {
 import { ShotEffects } from './effects';
 import { FlyCamera } from './flyCamera';
 import { LootManager } from './loot';
-import { clamp, damp, DEG } from './math';
+import { clamp, damp, DEG, leanRoll } from './math';
 import { PlaneView } from './PlaneView';
 import { RemotePlayers } from './RemotePlayers';
 import { SelfShadow } from './selfShadow';
@@ -90,7 +91,7 @@ const WHEEL_SWAP_THRESHOLD = 50;
 const WHEEL_IDLE_RESET = 0.2;
 
 /**
- * Held keys → PlayerInput.buttons. Plate X / 4, medkit H / 5, interact + revive F / E; 1 / 2 / Q / wheel
+ * Held keys → PlayerInput.buttons. Plate X / 4, medkit H / 5, cover V, interact + revive F / E; 1 / 2 / Q / wheel
  * switch slots elsewhere. Crouch is C only: Ctrl would turn Ctrl+W (crouch + forward) into closing the tab.
  */
 export function buttonsFromInput(input: Pick<InputApi, 'down'>): number {
@@ -108,6 +109,7 @@ export function buttonsFromInput(input: Pick<InputApi, 'down'>): number {
   if (input.down('KeyF') || input.down('KeyE')) b |= BTN.interact;
   if (input.down('KeyX') || input.down('Digit4')) b |= BTN.plate;
   if (input.down('KeyH') || input.down('Digit5')) b |= BTN.medkit;
+  if (input.down('KeyV')) b |= BTN.cover;
   return b;
 }
 
@@ -520,6 +522,7 @@ export class NetGameSession implements GameSessionApi {
         const target = this.loot.findInteraction(this.eye, this.fwd, this.tmp);
         this.prompt = target ? this.loot.promptFor(target) : null;
       }
+      if (!this.prompt && me.cover) this.prompt = coverPrompt(me.cover);
     }
   }
 
@@ -614,7 +617,7 @@ export class NetGameSession implements GameSessionApi {
     return {
       id: this.selfId, name: '', team: -1, x: p.x, y: p.y, z: p.z, yaw: this.yaw, pitch: this.pitch, crouching: st.crouching,
       life: self.vitals.life, weapon: self.slots[this.slot]?.weapon ?? null, rarity: null, fired: this.lastShot < 0.05,
-      hp: null, armor: null, downedHp: null, air: this.air,
+      hp: null, armor: null, downedHp: null, air: this.air, leanX: st.leanX, leanZ: st.leanZ,
     };
   }
 
@@ -695,8 +698,9 @@ export class NetGameSession implements GameSessionApi {
     let wind = 0;
     const view = spectating ? 'spectate' : spectator ? 'fly' : riding ? 'bay' : air ? 'third' : 'first';
     if (watched) {
-      camera.position.set(watched.x, watched.y + (watched.life === 'downed' ? 0.6 : watched.crouching ? 1.1 : 1.65), watched.z);
-      camera.rotation.set(watched.pitch, -watched.yaw, 0);
+      const lx = watched.leanX ?? 0, lz = watched.leanZ ?? 0;
+      camera.position.set(watched.x + lx, watched.y + (watched.life === 'downed' ? 0.6 : watched.crouching ? 1.1 : 1.65), watched.z + lz);
+      camera.rotation.set(watched.pitch, -watched.yaw, leanRoll(lx, lz, watched.yaw));
     } else if (spectating) {
       // Just switched to someone far away: hold the view for the moment it takes them to arrive.
       camera.position.copy(this.lastCam);
@@ -721,8 +725,8 @@ export class NetGameSession implements GameSessionApi {
         this.fwd.set(-d.x, -d.y, -d.z);
         const wall = raycastWorld(this.island, this.eye, this.fwd, dist + 0.4, this.props);
         camera.position.copy(this.eye).addScaledVector(this.fwd, wall === null ? dist : Math.max(0.5, wall - 0.4));
-      } else camera.position.set(p.x, p.y + st.eyeHeight, p.z);
-      camera.rotation.set(this.pitch, -this.yaw, 0);
+      } else camera.position.set(p.x + st.leanX, p.y + st.eyeHeight, p.z + st.leanZ);
+      camera.rotation.set(this.pitch, -this.yaw, leanRoll(st.leanX, st.leanZ, this.yaw));
       if (air) {
         // Wind: a little shake and roll that grow with speed.
         wind = windStrength(Math.hypot(st.vx, st.vz), Math.max(0, -st.vy)) * (air === 'parachute' ? 0.35 : 1);

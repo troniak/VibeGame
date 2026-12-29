@@ -16,6 +16,7 @@
  *   server/src/net/          ws server, connections, routing lobby ↔ match
  *   client/src/net/          NetClient, guest identity, prediction/reconciliation, interpolation
  */
+import type { CoverState } from './cover';
 import type { IslandConfig } from './island';
 import type { FloorLoot, LootItem } from './loot';
 import type { StormSpeed } from './rules';
@@ -36,8 +37,9 @@ export const DEFAULT_PORT = 5181;
  * 2: enterable buildings and world props changed island generation, so older clients must reload.
  * 3: eliminated players get a spectator camera (SelfSnap.spectator / placed, 'spectate' messages).
  * 4: firing interrupts sprinting (MoveState.sprintLock / gunDelay / queuedShot), which the client has to predict.
+ * 5: taking cover (BTN.cover, MoveState.cover / coverHeld / leanX / leanZ, EntitySnap.leanX / leanZ).
  */
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
 
 // ---------- Identity ----------
 /** Callsigns: 3–16 chars of letters, digits, space, _ or -. Ids: 16–64 chars [A-Za-z0-9_-]. */
@@ -106,6 +108,8 @@ export const BTN = {
   plate: 1 << 11,
   /** H / 5: heal yourself, or a downed teammate in range. While downed: the one self-revive attempt. */
   medkit: 1 << 12,
+  /** V: take cover against the wall next to you, or leave it (acts once per press). */
+  cover: 1 << 13,
 } as const;
 /*
  * Phase 3 reuses BTN.jump (Space) in the air: in the plane it jumps out; in freefall it opens the parachute.
@@ -153,6 +157,11 @@ export interface MoveState {
   gunDelay: number;
   /** The trigger was pulled while the weapon was still coming up: fires once when it is, even if released. */
   queuedShot: boolean;
+  /** Hugging a wall (shared/src/cover.ts), or null. */
+  cover: CoverState | null;
+  coverHeld: boolean;
+  /** Horizontal offset of the eye while leaning out of cover (m). */
+  leanX: number; leanZ: number;
   vault: { t: number; fromX: number; fromY: number; fromZ: number; toX: number; toY: number; toZ: number } | null;
   /**
    * Phase 3. null = on foot (all Phase 2 rules). 'plane' = riding the plane: the match sets x/y/z from
@@ -182,7 +191,11 @@ export interface Vec3 { x: number; y: number; z: number }
 
 // ---------- Combat (shared/src/combat.ts) ----------
 /** A player's hitbox at one moment: an upright capsule from the feet, plus a head sphere. */
-export interface Hitbox { id: string; x: number; y: number; z: number; crouching: boolean; downed: boolean }
+export interface Hitbox {
+  id: string; x: number; y: number; z: number; crouching: boolean; downed: boolean;
+  /** Leaning out of cover: horizontal offset of the head (MoveState.leanX / leanZ). */
+  leanX?: number; leanZ?: number;
+}
 export interface RayHit { id: string; distance: number; headshot: boolean; point: Vec3 }
 export type DamageKind = 'body' | 'head' | 'armor' | 'armor-break' | 'down' | 'kill';
 /*
@@ -407,6 +420,8 @@ export interface EntitySnap {
   hp: number | null; armor: number | null; downedHp: number | null;
   /** Phase 3: airborne state for remotes (freefall pose / parachute model). Players aboard the plane are not sent. */
   air: AirPhase | null;
+  /** Leaning out of cover (MoveState.leanX / leanZ); absent when upright. */
+  leanX?: number; leanZ?: number;
 }
 
 export interface WeaponSlotSnap { weapon: WeaponId; rarity: RarityId; ammoInMag: number }
