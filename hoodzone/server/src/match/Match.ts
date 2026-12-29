@@ -68,7 +68,7 @@ const HISTORY_TICKS = TICK_RATE + 4;
 const BOT_VIS_EVERY = 3;
 const CHANNEL_SPEED = 0.55;
 const MAX_PITCH = 1.55;
-const VALID_BUTTONS = 0x1fff;
+const VALID_BUTTONS = Object.values(BTN).reduce((m, b) => m | b, 0);
 /** Space ids: Kestrel Isle, and the Gulag waiting room (queued players watch the oldest round). */
 const ISLAND_SPACE = 0;
 const QUEUE_SPACE = -1;
@@ -501,7 +501,8 @@ export class Match implements MatchApi {
   // Per-input simulation
 
   private idleInput(p: MatchPlayer, t: number): PlayerInput {
-    return { seq: p.ack, dt: TICK_SECONDS, buttons: 0, yaw: p.move.yaw, pitch: p.move.pitch, slot: p.arsenal.active, viewTick: t };
+    // A held cover key stays held: letting go here would turn the next late input into a second press.
+    return { seq: p.ack, dt: TICK_SECONDS, buttons: p.prevButtons & BTN.cover, yaw: p.move.yaw, pitch: p.move.pitch, slot: p.arsenal.active, viewTick: t };
   }
 
   private islandOf(p: MatchPlayer): Island {
@@ -1085,7 +1086,7 @@ export class Match implements MatchApi {
     const out: Hitbox[] = [];
     for (const p of this.players) {
       if (p.vitals.life === 'dead' || p.move.air === 'plane') continue;
-      out.push({ id: p.id, x: p.move.x, y: p.move.y, z: p.move.z, crouching: p.move.crouching, downed: p.vitals.life === 'downed' });
+      out.push({ id: p.id, x: p.move.x, y: p.move.y, z: p.move.z, crouching: p.move.crouching, downed: p.vitals.life === 'downed', leanX: p.move.leanX, leanZ: p.move.leanZ });
     }
     return out;
   }
@@ -1201,6 +1202,7 @@ export class Match implements MatchApi {
         fired: q.fired,
         hp: stats ? q.vitals.hp : null, armor: stats ? q.vitals.armor : null, downedHp: stats ? q.vitals.downedHp : null,
         air: q.move.air,
+        ...(q.move.leanX || q.move.leanZ ? { leanX: q.move.leanX, leanZ: q.move.leanZ } : null),
       });
     }
     const a = h.arsenal;
@@ -1253,10 +1255,12 @@ export class Match implements MatchApi {
         if (q === p || q.vitals.life === 'dead' || q.space !== p.space || q.move.air === 'plane') continue;
         const d2 = this.dist2(p, q);
         if (d2 > r2) continue;
+        // Someone leaning out of cover is seen, and aimed at, where their chest is.
+        const qx = q.move.x + q.move.leanX * 0.8, qz = q.move.z + q.move.leanZ * 0.8;
         const slot = cached && q.index < this.visN ? p.index * this.visN + q.index : -1;
         let visible: boolean;
         if (slot < 0 || refresh || this.vis[slot] === 0) {
-          const tx = q.move.x - eye.x, ty = q.move.y + q.move.eyeHeight * 0.8 - eye.y, tz = q.move.z - eye.z;
+          const tx = qx - eye.x, ty = q.move.y + q.move.eyeHeight * 0.8 - eye.y, tz = qz - eye.z;
           const dist = Math.hypot(tx, ty, tz);
           visible = true;
           if (dist > 0.5) {
@@ -1268,7 +1272,7 @@ export class Match implements MatchApi {
         } else {
           visible = this.vis[slot] === 2;
         }
-        players.push({ id: q.id, team: q.team, x: q.move.x, y: q.move.y, z: q.move.z, life: q.vitals.life as 'alive' | 'downed', visible });
+        players.push({ id: q.id, team: q.team, x: qx, y: q.move.y, z: qz, life: q.vitals.life as 'alive' | 'downed', visible });
       }
     }
     const downedTeammates: string[] = [];

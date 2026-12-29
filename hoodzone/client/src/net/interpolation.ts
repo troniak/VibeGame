@@ -20,6 +20,7 @@ export function lerpAngle(a: number, b: number, t: number): number {
 
 function blend(a: EntitySnap, b: EntitySnap, t: number): EntitySnap {
   if (Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z) > TELEPORT_DISTANCE) return { ...b };
+  const lean = a.leanX || a.leanZ || b.leanX || b.leanZ;
   return {
     ...b,
     x: a.x + (b.x - a.x) * t,
@@ -27,6 +28,10 @@ function blend(a: EntitySnap, b: EntitySnap, t: number): EntitySnap {
     z: a.z + (b.z - a.z) * t,
     yaw: lerpAngle(a.yaw, b.yaw, t),
     pitch: a.pitch + (b.pitch - a.pitch) * t,
+    ...(lean ? {
+      leanX: (a.leanX ?? 0) + ((b.leanX ?? 0) - (a.leanX ?? 0)) * t,
+      leanZ: (a.leanZ ?? 0) + ((b.leanZ ?? 0) - (a.leanZ ?? 0)) * t,
+    } : null),
   };
 }
 

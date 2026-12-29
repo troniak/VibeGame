@@ -10,6 +10,7 @@
  */
 import { stepAir } from './drop';
 import type { PropColliders } from './colliders';
+import { coverVelocity, PEEK_TO_FIRE, stepCover, type CoverIntent } from './cover';
 import type { Island } from './island';
 import { islandSolids, type SolidSet } from './solids';
 import { BTN, DOWNED_SPEED_SCALE } from './protocol';
@@ -124,17 +125,22 @@ export function createMoveState(island: Island, x: number, z: number, yaw = 0): 
     sprintLock: 0,
     gunDelay: 0,
     queuedShot: false,
+    cover: null,
+    coverHeld: false,
+    leanX: 0,
+    leanZ: 0,
     vault: null,
     air: null,
   };
 }
 
 export function eyePosition(s: MoveState): Vec3 {
-  return { x: s.x, y: s.y + s.eyeHeight, z: s.z };
+  return { x: s.x + s.leanX, y: s.y + s.eyeHeight, z: s.z + s.leanZ };
 }
 
 /**
- * The buttons as the weapon sees them after stepMove: no trigger while the weapon is still coming up from a sprint,
+ * The buttons as the weapon sees them after stepMove: no trigger while the weapon is still coming up from a sprint
+ * or out of cover,
  * then a trigger pull even if a quick tap was released meanwhile. Server and client both fire from this.
  */
 export function weaponButtons(s: MoveState, buttons: number): number {
@@ -199,20 +205,31 @@ export function stepMove(
   if (wl > 0) { wx /= wl; wz /= wl; }
 
   const solids = islandSolids(island);
+  const fire = !downed && held(BTN.fire);
+
+  // --- Cover: hug the wall, peek while aiming or firing (and for a moment after the last shot) ---
+  const cw = { solids, props };
+  const intent: CoverIntent = {
+    x: s.x, y: s.y, z: s.z, yaw: s.yaw, eyeHeight: s.eyeHeight,
+    key: held(BTN.cover), allowed: s.grounded && !s.swimming && !downed && !s.vault, jump: held(BTN.jump),
+    aim: opts.ads || fire || s.queuedShot || s.sprintLock > 0, crouch: held(BTN.crouch), wx, wz,
+  };
+  if (stepCover(cw, s, intent, dt)) s.gunDelay = Math.max(s.gunDelay, PEEK_TO_FIRE);
+  const ducked = s.cover?.low ? s.cover.peek !== 2 : held(BTN.crouch);
+
   // Stay crouched while something overhead leaves no room to stand.
   const lowRoof = s.crouching && ceiling(solids, props, s.x, s.z, s.y + CROUCH_HEIGHT - 0.05) < s.y + STAND_HEIGHT;
-  s.crouching = !s.swimming && (downed || held(BTN.crouch) || lowRoof);
-  s.sprinting = !downed && held(BTN.sprint) && fwd > 0 && !opts.ads && opts.canSprint && !s.crouching;
+  s.crouching = !s.swimming && (downed || ducked || lowRoof);
+  s.sprinting = !downed && held(BTN.sprint) && fwd > 0 && !opts.ads && opts.canSprint && !s.crouching && !s.cover;
 
   // --- Firing interrupts the sprint; it resumes by itself while the key stays held ---
-  const fire = !downed && held(BTN.fire);
   s.sprintLock = fire ? FIRE_TO_SPRINT : countDown(s.sprintLock, dt);
   if (s.sprintLock > 0) s.sprinting = false;
   if (s.gunDelay <= 0) s.queuedShot = false; // had its step
   s.gunDelay = s.sprinting ? SPRINT_TO_FIRE : countDown(s.gunDelay, dt);
   if (fire && s.gunDelay > 0) s.queuedShot = true;
 
-  let speed = s.swimming ? SWIM_SPEED : s.crouching ? CROUCH_SPEED : s.sprinting ? SPRINT_SPEED : WALK_SPEED;
+  let speed = s.swimming ? SWIM_SPEED : s.crouching || s.cover ? CROUCH_SPEED : s.sprinting ? SPRINT_SPEED : WALK_SPEED;
   if (opts.ads && !s.swimming) speed *= ADS_SPEED_SCALE;
   speed *= Math.max(0, opts.speedScale);
 
@@ -233,6 +250,10 @@ export function stepMove(
   // A released ground walk must not coast over a ledge while packets catch up.
   // Jump takeoff, airborne steering, water and vault momentum keep their rules.
   if (dt > 0 && s.grounded && !s.swimming && wl === 0 && !held(BTN.jump)) s.vx = s.vz = 0;
+  if (s.cover) {
+    const v = coverVelocity(cw, s.cover, intent, speed);
+    s.vx = v.x; s.vz = v.z;
+  }
 
   // --- Jump / vault ---
   const jump = !downed && held(BTN.jump);

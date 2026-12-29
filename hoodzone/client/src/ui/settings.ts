@@ -64,6 +64,7 @@ export const CONTROLS: [string, string][] = [
   ['Space', 'Jump / vault'],
   ['Shift', 'Sprint'],
   ['C', 'Crouch'],
+  ['V', 'Take / leave cover (aim or fire to peek)'],
   ['R', 'Reload'],
   ['F / E', 'Pick up / open'],
   ['Q', 'Swap weapon'],
